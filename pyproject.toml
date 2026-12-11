@@ -1,6 +1,7 @@
 [project]
 name = "uv-build-vcs"
 version = "0.1.0"
+authors = [{ name = "Behrang Behjoo" }]
 description = "Package versions from git tags for projects that use uv's build backend"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -9,10 +10,15 @@ license-files = ["LICENSE"]
 keywords = ["uv", "uv_build", "version", "git", "build-backend"]
 dependencies = [
     "packaging>=22",
-    "tomlkit>=0.12",
+    # Older ones write some valid files back wrongly.
+    "tomlkit>=0.15.1",
     # No upper bound on purpose: pin uv_build in your own build-system.requires.
     "uv_build>=0.8",
 ]
+
+[project.urls]
+Repository = "https://github.com/bbehjoo/uv-build-vcs"
+Issues = "https://github.com/bbehjoo/uv-build-vcs/issues"
 
 [dependency-groups]
 dev = ["build", "pytest"]

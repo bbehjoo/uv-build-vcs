@@ -61,7 +61,7 @@ All optional, under `[tool.uv-build-vcs]`.
 | `tag-pattern` | A regular expression with a group named `version`, for other tag styles. |
 | `local` | `false` drops `+g1a2b3c4`, which PyPI does not accept. |
 | `version-file` | `"src/mypkg/_version.py"` puts the version in a Python file inside the package. Editable installs write it in your real folder, so keep it out of git. |
-| `fallback-version` | Used when git has no answer. |
+| `fallback-version` | Used when git has no answer. `uv build` says so, but `uv sync` hides the message, so you may get this version without noticing. |
 | `ignore-dirty` | `true` uses the tag even with uncommitted changes. |
 
 `UV_BUILD_VCS_VERSION` overrides git. With several packages use `UV_BUILD_VCS_VERSION_FOR_MYPKG`, because the first one also

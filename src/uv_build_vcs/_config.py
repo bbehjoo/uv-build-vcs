@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import sys
@@ -15,7 +16,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 from tomlkit.exceptions import TOMLKitError
 
-from uv_build_vcs._shadow import name_key
+from uv_build_vcs._shadow import is_folder, name_key
 
 
 def fail(message: str) -> None:
@@ -94,7 +95,7 @@ def _use_plain_uv_build(document) -> None:
     # Once the version is fixed this backend has nothing left to do, so whoever builds from the source archive does
     # not need it. It also stops uv_build warning that its settings are there but another backend is named.
     build = document.get("build-system")
-    if build is None or build.get("build-backend") != "uv_build_vcs":
+    if build is None or build.get("build-backend") != "uv_build_vcs" or "backend-path" in build:
         return
     build["build-backend"] = "uv_build"
     requires = build.get("requires", [])
@@ -122,11 +123,14 @@ def folders_used(root: Path, document, config: Config) -> set[str] | None:
         names = [names] if isinstance(names, str) else list(names)
         # A dot is a folder separator in module-name, and a name separator in project.name.
         modules = {part for name in names for part in (name, name.split(".")[0])}
-    present = {name_key(entry.name) for entry in os.scandir(root) if entry.is_dir()}
-    if not present & {name_key(name) for name in modules}:
+    present = [entry.name for entry in os.scandir(root) if is_folder(entry)]
+    if not {name_key(name) for name in present} & {name_key(name) for name in modules}:
         return None
 
-    includes = list(backend.get("source-include", []))
+    includes = []
+    for pattern in backend.get("source-include", []):
+        # Without a slash it only matches names at the top: files, which are always copied, and perhaps folders.
+        includes += [pattern] if "/" in pattern else [name for name in present if fnmatch.fnmatch(name, pattern)]
     # A licence pattern without a slash, such as LICENSE*, only matches files at the top, which are always copied.
     licences = [pattern for pattern in project.get("license-files", []) if "/" in pattern]
     if any(re.search(r"[*?\[{]", _top(pattern)) for pattern in [*includes, *licences]):

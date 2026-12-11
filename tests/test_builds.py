@@ -441,3 +441,32 @@ def test_a_changed_version_variable_rebuilds_with_the_readme_settings(make, monk
         monkeypatch.setenv("UV_BUILD_VCS_VERSION_FOR_MYPKG", wanted)
         run("uv", "sync", "--locked", "-p", sys.executable, cwd=project.root)
         assert installed(python)[0] == wanted
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links and Unix permissions")
+@pytest.mark.parametrize("include", ["", 'source-include = ["*.txt"]\n'])
+def test_unreachable_things_next_to_the_package_do_not_matter(make, include):
+    project = make(extra="[tool.uv.build-backend]\n" + include if include else "")
+    write(project.root, "data/ok.log", "data/locked/x", "notes.txt")
+    (project.root / "loop").symlink_to("loop")
+    (project.root / "latest.log").symlink_to("data/ok.log")
+    (project.root / "hidden").symlink_to("data/locked/x")
+    project.commit()
+    project.tag("v1.0")
+    (project.root / "data/locked").chmod(0)
+    try:
+        project.build("--sdist", "--wheel")
+    finally:
+        (project.root / "data/locked").chmod(0o755)
+    with tarfile.open(project.root / "dist/mypkg-1.0.tar.gz") as archive:
+        assert ("mypkg-1.0/notes.txt" in archive.getnames()) == bool(include)
+
+
+def test_vendored_backend_keeps_its_name():
+    import tomlkit
+
+    from uv_build_vcs._config import with_static_version
+
+    text = '[project]\nname="x"\ndynamic=["version"]\n[build-system]\nrequires=["uv_build"]\nbuild-backend="uv_build_vcs"\n'
+    assert 'build-backend="uv_build"' in with_static_version(tomlkit.parse(text), "1.0")
+    assert 'uv_build_vcs' in with_static_version(tomlkit.parse(text + 'backend-path=["_vendor"]\n'), "1.0")

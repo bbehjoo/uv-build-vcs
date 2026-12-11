@@ -21,6 +21,14 @@ def name_key(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).casefold()
 
 
+def is_folder(entry: os.DirEntry) -> bool:
+    """False as well for a link that goes round in circles or leads somewhere we may not look."""
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
 class _Mirror:
     def __init__(self, root: str, shadow: str, leave_out: list[str]) -> None:
         self.root, self.shadow = root, shadow
@@ -48,7 +56,7 @@ class _Mirror:
             for entry in sorted(entries, key=lambda entry: entry.name):
                 if entry.name in self.done:
                     continue
-                if entry.is_dir() and name_key(entry.name) not in self.wanted:
+                if is_folder(entry) and name_key(entry.name) not in self.wanted:
                     if not everything or _not_packed(entry):
                         continue
                 self.done.add(entry.name)
@@ -56,7 +64,7 @@ class _Mirror:
                     self._place(entry, os.path.join(self.shadow, entry.name))
                 except PermissionError:
                     # Often a file that has nothing to do with the package. If it has, uv_build says it is missing.
-                    if entry.is_dir():
+                    if is_folder(entry):
                         raise
 
     def _folder(self, source: str, target: str) -> None:
@@ -70,7 +78,7 @@ class _Mirror:
             return
         if _is_link(entry):
             self._link(entry, target)
-        elif entry.is_dir():
+        elif is_folder(entry):
             self._folder(entry.path, target)
         elif entry.is_file():
             _place_file(entry.path, target)
@@ -78,6 +86,9 @@ class _Mirror:
     def _link(self, entry: os.DirEntry, target: str) -> None:
         """Keep a link a link, because uv_build treats links and folders differently."""
         goal = os.path.realpath(entry.path)
+        if not is_folder(entry):
+            self.links.append((goal, goal, target))
+            return
         inside = os.path.relpath(goal, self.real_root) if _same_drive(goal, self.real_root) else os.pardir
         if inside != os.curdir and inside.split(os.sep)[0] != os.pardir:
             self.wanted.add(name_key(inside.split(os.sep)[0]))
@@ -89,14 +100,14 @@ class _Mirror:
 
 def _make_link(goal: str, destination: str, target: str) -> None:
     """Link `target` to `destination`, which is the copy of `goal` or `goal` itself."""
-    is_folder = os.path.isdir(goal)
+    to_folder = os.path.isdir(goal)
     try:
-        os.symlink(destination, target, target_is_directory=is_folder)
+        os.symlink(destination, target, target_is_directory=to_folder)
     except OSError:
         # Windows without the right to make symbolic links.
         if not os.path.exists(destination):
             return
-        if is_folder:
+        if to_folder:
             import _winapi
 
             _winapi.CreateJunction(destination, target)
