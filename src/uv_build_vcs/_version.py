@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from packaging.version import InvalidVersion, Version
 
@@ -46,7 +47,7 @@ def resolve_version(root: Path, project_name: str, config: Config) -> str:
         return _from_git(root, config)
     except NoVersion as problem:
         if config.fallback_version is not None:
-            print(f"uv-build-vcs: {problem}. Using fallback-version {config.fallback_version}", file=sys.stderr)
+            _warn(f"{problem}. Using fallback-version {config.fallback_version}")
             return _checked(config.fallback_version, "fallback-version")
         fail(
             f"{problem}.\n  Create a tag such as {config.tag_prefix or 'v'}1.0.0, or set {ENV}, "
@@ -85,10 +86,10 @@ def _succeeds(root: Path, *args: str) -> bool:
     return True
 
 
-def refuse_tracked(root: Path, version_file: str) -> None:
+def refuse_tracked(root: Path, file: Path) -> None:
     """Writing a file git tracks would count as an uncommitted change and alter the next version."""
-    if _succeeds(root, "ls-files", "--error-unmatch", "--", version_file):
-        fail(f"version-file {version_file} is tracked by git. Run `git rm --cached {version_file}` and add it to .gitignore")
+    if _succeeds(root, "ls-files", "--error-unmatch", "--", str(file)):
+        fail(f"version-file {file} is tracked by git. Take it out with `git rm --cached` and add it to .gitignore")
 
 
 def _tags(root: Path, *which: str) -> list[str]:
@@ -98,7 +99,8 @@ def _tags(root: Path, *which: str) -> list[str]:
 
 def _tag_regex(config: Config) -> re.Pattern[str]:
     if config.tag_pattern is None:
-        return re.compile(re.escape(config.tag_prefix or "") + r"v?(?P<version>\d.*)")
+        # Six or more digits and nothing else is a date or a build number.
+        return re.compile(re.escape(config.tag_prefix or "") + r"v?(?P<version>(?!\d{6,}$)\d.*)")
     try:
         regex = re.compile(config.tag_pattern)
     except re.error as error:
@@ -109,16 +111,22 @@ def _tag_regex(config: Config) -> re.Pattern[str]:
     return regex
 
 
-def _versions(tags: list[str], regex: re.Pattern[str]) -> dict[Version, str]:
-    found = {}
-    for tag in tags:
-        match = regex.fullmatch(tag)
+class Tag(NamedTuple):
+    version: Version
+    name: str
+
+
+def _highest(names: list[str], regex: re.Pattern[str]) -> Tag | None:
+    found = []
+    for name in names:
+        match = regex.fullmatch(name)
         if match:
             try:
-                found[Version(match["version"])] = tag
+                found.append(Tag(Version(match["version"]), name))
             except InvalidVersion:
                 pass
-    return found
+    # v2 and v2.0.0 are equal as versions. The longer one says more about what comes next.
+    return max(found, key=lambda tag: (tag.version, len(tag.version.release)), default=None)
 
 
 def _from_git(root: Path, config: Config) -> str:
@@ -126,38 +134,55 @@ def _from_git(root: Path, config: Config) -> str:
     _git(root, "rev-parse", "--show-toplevel")
     if not _succeeds(root, "rev-parse", "--verify", "HEAD"):
         raise NoVersion("the git repository has no commits yet")
-    if _succeeds(root, "check-ignore", "-q", "pyproject.toml"):
+    if not _succeeds(root, "ls-files", "--error-unmatch", "pyproject.toml"):
         # A copy unpacked inside someone else's repository must not take that repository's version.
-        raise NoVersion(f"{root / 'pyproject.toml'} is ignored by the git repository around it")
+        raise NoVersion(f"{root / 'pyproject.toml'} is not tracked by the git repository around it")
 
-    changed = not config.ignore_dirty and bool(_git(root, "status", "--porcelain", "--untracked-files=no"))
-    here = _versions(_tags(root, "--points-at", "HEAD"), regex)
+    changed = []
+    if not config.ignore_dirty:
+        changed = _git(root, "status", "--porcelain", "--untracked-files=no").splitlines()
+    names_here = _tags(root, "--points-at", "HEAD")
+    here = _highest(names_here, regex)
     if here and not changed:
-        return str(max(here))
+        return str(here.version)
+    if not here:
+        unusable = [name for name in names_here if regex.fullmatch(name)]
+        if unusable:
+            _warn(f"tag {unusable[0]} is checked out, but it is not a valid Python version, so it is ignored")
 
     # The highest release in this commit's history, not the nearest: after a hotfix branch is merged back,
     # the nearest tag can be older than the last release.
-    reachable = here or _versions(_tags(root, "--merged", "HEAD"), regex)
-    if not reachable:
-        if _git(root, "rev-parse", "--is-shallow-repository") == "true":
-            raise NoVersion(
-                "no version tag found, and this is a shallow clone, which usually leaves tags out "
-                "(in GitHub Actions, set fetch-depth: 0 on actions/checkout)"
-            )
-        raise NoVersion("no version tag found in this commit's history")
-    last = max(reachable)
-    tag = reachable[last]
+    last = here or _highest(_tags(root, "--merged", "HEAD"), regex)
+    if not last:
+        raise NoVersion(_why_no_tag(root))
     if here:
-        print(
-            f"uv-build-vcs: tag {tag} is checked out, but tracked files have uncommitted changes, so this is built "
-            "as a development version. Set ignore-dirty = true in [tool.uv-build-vcs] to use the tag anyway",
-            file=sys.stderr,
+        files = ", ".join(line.split(maxsplit=1)[-1] for line in changed[:5]) + (" and more" if len(changed) > 5 else "")
+        _warn(
+            f"tag {here.name} is checked out, but these files differ from it: {files}. So this is built as a "
+            "development version. Set ignore-dirty = true in [tool.uv-build-vcs] to use the tag anyway"
         )
-    distance = int(_git(root, "rev-list", "--count", f"refs/tags/{tag}..HEAD"))
-    version = next_development_version(last, distance)
+    distance = int(_git(root, "rev-list", "--count", f"refs/tags/{last.name}..HEAD"))
+    version = next_development_version(last.version, distance)
     if config.local:
         version += "+g" + _git(root, "rev-parse", "--short", "HEAD") + (".dirty" if changed else "")
     return str(Version(version))
+
+
+def _warn(message: str) -> None:
+    print(f"uv-build-vcs: {message}", file=sys.stderr)
+
+
+def _why_no_tag(root: Path) -> str:
+    if _git(root, "rev-parse", "--is-shallow-repository") == "true":
+        return (
+            "no version tag found, and this is a shallow clone, which usually leaves tags out "
+            "(in GitHub Actions, set fetch-depth: 0 on actions/checkout)"
+        )
+    for name in _tags(root, "--merged", "HEAD"):
+        match = re.fullmatch(r"(.*?[-_/@])v?\d+\.\d.*", name)
+        if match:
+            return f"no version tag found. There is a tag {name}. If it is yours, set tag-prefix = {match[1]!r}"
+    return "no version tag found in this commit's history"
 
 
 def next_development_version(last: Version, distance: int) -> str:

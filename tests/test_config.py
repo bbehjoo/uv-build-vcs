@@ -33,3 +33,14 @@ def test_only_the_version_changes(tmp_path, text):
 
         assert tomllib.loads(result) == expected
     assert tomlkit.parse(result).unwrap() == expected
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [("[project", "not valid TOML"), ("[tool]", "no [project] table"), ('[project]\ndynamic = "version"', "must be a list")],
+)
+def test_broken_files_give_a_sentence(tmp_path, capsys, text, message):
+    (tmp_path / "pyproject.toml").write_text(text)
+    with pytest.raises(SystemExit):
+        read_project(tmp_path)
+    assert message in capsys.readouterr().err

@@ -1,4 +1,4 @@
-# uv-build-vcs (local test build, name not final)
+# uv-build-vcs
 
 Takes your package version from the git tag while you keep using uv's own build backend, `uv_build`.
 
@@ -26,11 +26,16 @@ Successfully built dist/mypkg-1.4.0-py3-none-any.whl
 
 Your `[tool.uv.build-backend]` settings work as before. Source archives carry a fixed version, so they build without git.
 
-To have `uv sync` notice new commits and tags, add:
+uv keeps what it built and does not look at git again. To have `uv sync` notice new commits, tags and a version you pass in, add
+this, with your package's name in the last line:
 
 ```toml
 [tool.uv]
-cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { git = { commit = true, tags = true } },
+    { env = "UV_BUILD_VCS_VERSION_FOR_MYPKG" },
+]
 ```
 
 ## Which version you get
@@ -43,7 +48,7 @@ cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true 
 | No tag, or a shallow clone without one | An error that says what to do. Never `0.0.0` |
 
 After a tag it counts from the **highest** version in the commit's history, not the nearest tag, so merging a hotfix branch
-back does not lower the version.
+back does not lower the version. A tag that is only a long number, such as `20240115`, is not taken as a version.
 
 ## Settings
 
@@ -65,7 +70,7 @@ applies to any dependency built from source with this backend.
 
 In GitHub Actions, set `fetch-depth: 0` on `actions/checkout`, or tags are missing.
 
-A Docker build usually has no `.git`, so pass the version in:
+A Docker build usually has no `.git`, so pass the version in. Add the `cache-keys` above, or a cached build can keep the old one.
 
 ```dockerfile
 ARG VERSION
@@ -77,13 +82,23 @@ RUN uv sync --locked
 $ docker build --build-arg VERSION=1.4.0 .
 ```
 
+If you do copy `.git` in, make sure `.dockerignore` leaves out no tracked files. git would count them as deleted, and the build would
+be a development version.
+
 To install only the dependencies in an earlier layer, `uv sync --locked --no-install-project` does not build your project.
 
 ## Limits
 
 - Slower than plain `uv_build`, which uv runs inside itself. This one needs an isolated environment, like hatchling does.
-- `.git`, `node_modules`, virtual environments and tool caches never go into a source archive, even if `source-include` matches them.
+- With a `source-include` that can match anywhere, such as `**/*.txt`, top-level `.git`, `node_modules`, virtual environments and tool
+  caches are still left out. Folders you name in the settings are always packed whole.
+- `uv build --list` works only for uv's own backend.
 - git only, and Python code only, as with `uv_build`.
+
+## About
+
+AI tools were used to write this code. Every behaviour described here has a test that runs real builds, and those compare the result
+with plain `uv_build`, file by file.
 
 ## Tests
 

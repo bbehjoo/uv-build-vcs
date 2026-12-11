@@ -66,7 +66,7 @@ def test_uncommitted_change_on_a_tag_is_not_the_release(project, capsys):
     (project.root / "README.md").write_text("changed")
     assert version(project).startswith("1.4.1.dev0+g")
     assert version(project).endswith(".dirty")
-    assert "uncommitted changes" in capsys.readouterr().err
+    assert "these files differ from it: README.md." in capsys.readouterr().err
     assert version(project, ignore_dirty=True) == "1.4.0"
 
 
@@ -142,7 +142,7 @@ def test_ignored_copy_does_not_take_the_outer_version(project, make, capsys):
     inner = make("proj/vendor/inner", name="inner", git=False)
     with pytest.raises(SystemExit):
         version(inner)
-    assert "is ignored" in capsys.readouterr().err
+    assert "is not tracked" in capsys.readouterr().err
 
 
 def test_git_display_settings_do_not_matter(project):
@@ -167,15 +167,56 @@ def test_inside_a_git_hook_of_another_repository(project, make, monkeypatch):
 def test_worktree_submodule_and_subfolder(project, tmp_path):
     from conftest import Project, run
 
+    (project.root / "deep/er").mkdir(parents=True)
+    (project.root / "deep/er/pyproject.toml").write_text("")
+    project.commit()
     project.tag("v1.4.0")
     project.git("worktree", "add", "-q", str(tmp_path / "tree"))
     outer = tmp_path / "outer"
     outer.mkdir()
     run("git", "init", "-q", cwd=outer)
     run("git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", project.root.as_uri(), "sub", cwd=outer)
-    (project.root / "deep/er").mkdir(parents=True)
-    (project.root / "deep/er/pyproject.toml").write_text("")
     for place in (tmp_path / "tree", outer / "sub", project.root / "deep/er"):
         one = Project.__new__(Project)
         one.root, one.name = place, "mypkg"
         assert version(one) == "1.4.0", place
+
+
+@pytest.mark.parametrize(
+    "tags, here, later",
+    [
+        (["v2", "v2.0.0"], "2.0.0", "2.0.1.dev1"),
+        (["v2.0.0", "v2"], "2.0.0", "2.0.1.dev1"),
+        (["v1.2.0", "v1.2"], "1.2.0", "1.2.1.dev1"),
+        (["v2"], "2", "3.dev1"),
+        (["v1.4.0", "20240115"], "1.4.0", "1.4.1.dev1"),
+    ],
+)
+def test_floating_and_date_tags(project, tags, here, later):
+    project.tag(*tags)
+    assert version(project) == here
+    project.commit()
+    assert version(project, local=False) == later
+
+
+def test_unusable_tag_on_this_commit_is_mentioned(project, capsys):
+    project.tag("v1.3.0")
+    project.commit()
+    project.tag("v1.4.0-final")
+    assert version(project, local=False) == "1.3.1.dev1"
+    assert "v1.4.0-final is checked out, but it is not a valid" in capsys.readouterr().err
+
+
+def test_untracked_copy_in_another_repository(project, make, capsys):
+    project.tag("v8.8")
+    inner = make("proj/inner", name="inner", git=False)
+    with pytest.raises(SystemExit):
+        version(inner)
+    assert "is not tracked" in capsys.readouterr().err
+
+
+def test_missing_prefix_is_suggested(project, capsys):
+    project.tag("api-v1.0.0")
+    with pytest.raises(SystemExit):
+        version(project)
+    assert "set tag-prefix = 'api-'" in capsys.readouterr().err

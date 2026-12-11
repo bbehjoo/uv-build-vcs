@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import Mapping
 
 import tomlkit
+from tomlkit.exceptions import TOMLKitError
+
+from uv_build_vcs._shadow import name_key
 
 
 def fail(message: str) -> None:
@@ -33,9 +38,16 @@ def read_project(root: Path):
     path = root / "pyproject.toml"
     # utf-8-sig, because some Windows editors put a byte order mark in front.
     with path.open(encoding="utf-8-sig", newline="") as file:
-        document = tomlkit.parse(file.read())
-    if "project" not in document:
+        text = file.read()
+    try:
+        document = tomlkit.parse(text)
+    except TOMLKitError as error:
+        fail(f"{path} is not valid TOML: {error}")
+        raise
+    if not isinstance(document.get("project"), Mapping):
         fail(f"{path} has no [project] table")
+    if not isinstance(document["project"].get("dynamic", []), list):
+        fail('project.dynamic must be a list, for example dynamic = ["version"]')
     return document
 
 
@@ -78,30 +90,45 @@ def folders_used(root: Path, document, config: Config) -> set[str] | None:
     """The top-level folders uv_build can read from under these settings, or None if it could be any of them."""
     project = document["project"]
     backend = document.get("tool", {}).get("uv", {}).get("build-backend", {})
-    paths = [config.version_file or ""]
 
-    module_root = backend.get("module-root", "src")
+    module_root = _top(backend.get("module-root", "src"))
     if module_root:
-        paths.append(module_root)
+        modules = {module_root}
     else:
         names = backend.get("module-name", project.get("name", ""))
         names = [names] if isinstance(names, str) else list(names)
-        paths += [name.split(".")[0] for name in names] + [re.sub(r"[-.]+", "_", name) for name in names]
-    if not any((root / _top(path)).is_dir() for path in paths[1:]):
+        # A dot is a folder separator in module-name, and a name separator in project.name.
+        modules = {part for name in names for part in (name, name.split(".")[0])}
+    present = {name_key(entry.name) for entry in os.scandir(root) if entry.is_dir()}
+    if not present & {name_key(name) for name in modules}:
         return None
-
-    readme = project.get("readme", "")
-    paths.append(readme if isinstance(readme, str) else readme.get("file", ""))
-    licence = project.get("license", "")
-    paths.append("" if isinstance(licence, str) else licence.get("file", ""))
-    paths += backend.get("data", {}).values()
 
     includes = list(backend.get("source-include", []))
     # A licence pattern without a slash, such as LICENSE*, only matches files at the top, which are always copied.
     licences = [pattern for pattern in project.get("license-files", []) if "/" in pattern]
     if any(re.search(r"[*?\[{]", _top(pattern)) for pattern in [*includes, *licences]):
         return None
-    return {_top(path) for path in [*paths, *includes, *licences]}
+    licence = project.get("license", "")
+    paths = [
+        config.version_file or "",
+        _readme(document),
+        "" if isinstance(licence, str) else licence.get("file", ""),
+        *backend.get("data", {}).values(),
+        *includes,
+        *licences,
+    ]
+    return modules | {_top(path) for path in paths}
+
+
+def readme_outside(document) -> str:
+    """The README's path if it lies above the project, as in a repository with one README for several packages."""
+    path = os.path.normpath(_readme(document) or ".")
+    return path if path.split(os.sep)[0] == os.pardir else ""
+
+
+def _readme(document) -> str:
+    readme = document["project"].get("readme", "")
+    return str(readme if isinstance(readme, str) else readme.get("file", ""))
 
 
 def _top(path: str) -> str:

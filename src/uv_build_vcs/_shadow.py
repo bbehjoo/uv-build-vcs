@@ -3,75 +3,169 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-# Never part of a package, and often huge.
-SKIP = {".git", ".hg", ".svn", ".jj", "node_modules", "__pycache__", ".tox", ".nox"}
+# At the top of a project these are never packed on purpose, and often huge. A folder that the settings name is
+# always copied whole, whatever it is called and whatever is in it.
+NOT_PACKED = {".git", ".hg", ".svn", ".jj", "node_modules", "__pycache__", ".tox", ".nox"}
 
 
-def _skip_dir(entry: os.DirEntry, skip_paths: set[str]) -> bool:
-    if entry.name in SKIP or os.path.normcase(os.path.abspath(entry.path)) in skip_paths:
+def name_key(name: str) -> str:
+    """Equal for names that some file system or uv_build's own name rules would take as the same folder."""
+    return re.sub(r"[-_.]+", "-", name).casefold()
+
+
+class _Mirror:
+    def __init__(self, root: str, shadow: str, leave_out: list[str]) -> None:
+        self.root, self.shadow = root, shadow
+        self.real_root = os.path.realpath(root)
+        self.leave_out = {os.path.normcase(os.path.abspath(path)) for path in leave_out}
+        self.wanted: set[str] = set()
+        self.done: set[str] = set()
+        self.links: list[tuple[str, str, str]] = []
+
+    def run(self, folders: set[str] | None) -> None:
+        if folders is not None:
+            self.wanted = {name_key(name) for name in folders}
+        # A link inside a copied folder can lead to another folder of the project, which is then needed as well.
+        while True:
+            before = len(self.wanted)
+            self._top_level(everything=folders is None)
+            if len(self.wanted) == before:
+                break
+        # Last, because Windows cannot make a junction to a folder that is not there yet.
+        for goal, destination, target in self.links:
+            _make_link(goal, destination, target)
+
+    def _top_level(self, everything: bool) -> None:
+        with os.scandir(self.root) as entries:
+            for entry in sorted(entries, key=lambda entry: entry.name):
+                if entry.name in self.done:
+                    continue
+                if entry.is_dir() and name_key(entry.name) not in self.wanted:
+                    if not everything or _not_packed(entry):
+                        continue
+                self.done.add(entry.name)
+                try:
+                    self._place(entry, os.path.join(self.shadow, entry.name))
+                except PermissionError:
+                    # Often a file that has nothing to do with the package. If it has, uv_build says it is missing.
+                    if entry.is_dir():
+                        raise
+
+    def _folder(self, source: str, target: str) -> None:
+        os.mkdir(target)
+        with os.scandir(source) as entries:
+            for entry in entries:
+                self._place(entry, os.path.join(target, entry.name))
+
+    def _place(self, entry: os.DirEntry, target: str) -> None:
+        if os.path.normcase(os.path.abspath(entry.path)) in self.leave_out:
+            return
+        if _is_link(entry):
+            self._link(entry, target)
+        elif entry.is_dir():
+            self._folder(entry.path, target)
+        elif entry.is_file():
+            _place_file(entry.path, target)
+
+    def _link(self, entry: os.DirEntry, target: str) -> None:
+        """Keep a link a link, because uv_build treats links and folders differently."""
+        goal = os.path.realpath(entry.path)
+        if not os.path.exists(goal):
+            return
+        inside = os.path.relpath(goal, self.real_root) if _same_drive(goal, self.real_root) else os.pardir
+        if inside != os.curdir and inside.split(os.sep)[0] != os.pardir:
+            self.wanted.add(name_key(inside.split(os.sep)[0]))
+            destination = os.path.join(self.shadow, inside)
+        else:
+            destination = goal
+        self.links.append((goal, destination, target))
+
+
+def _make_link(goal: str, destination: str, target: str) -> None:
+    """Link `target` to `destination`, which is the copy of `goal` or `goal` itself."""
+    if not os.path.exists(destination):
+        return
+    is_folder = os.path.isdir(goal)
+    try:
+        os.symlink(destination, target, target_is_directory=is_folder)
+    except OSError:
+        # Windows without the right to make symbolic links.
+        if is_folder:
+            import _winapi
+
+            _winapi.CreateJunction(destination, target)
+        else:
+            _place_file(goal, target)
+
+
+def _not_packed(entry: os.DirEntry) -> bool:
+    # The marker files mean a virtual environment or a tool's cache, whatever the folder is called.
+    return entry.name in NOT_PACKED or any(
+        os.path.exists(os.path.join(entry.path, marker)) for marker in ("pyvenv.cfg", "CACHEDIR.TAG")
+    )
+
+
+def _is_link(entry: os.DirEntry) -> bool:
+    if entry.is_symlink():
         return True
-    # Virtual environments and tool caches, whatever they are called.
-    return any(os.path.exists(os.path.join(entry.path, marker)) for marker in ("pyvenv.cfg", "CACHEDIR.TAG"))
+    # Junctions on Windows. DirEntry.is_junction needs Python 3.12.
+    tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
+    return tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+
+def _same_drive(one: str, other: str) -> bool:
+    return os.path.splitdrive(one)[0].lower() == os.path.splitdrive(other)[0].lower()
 
 
 def _place_file(source: str, target: str) -> None:
     # A read-only file is copied: deleting a hard link to it on Windows would clear the flag on the original.
-    if os.access(source, os.W_OK) and not os.path.islink(source):
+    if os.access(source, os.W_OK):
         try:
             os.link(source, target)
             return
         except OSError:
             pass
     shutil.copy2(source, target)
-    os.chmod(target, os.stat(target).st_mode | 0o200)
+    os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
 
 
-def _mirror(source: str, target: str, skip_paths: set[str], only: set[str] | None = None) -> None:
-    with os.scandir(source) as entries:
-        for entry in entries:
-            if only is not None and entry.name not in only and entry.is_dir():
-                continue
-            destination = os.path.join(target, entry.name)
-            if entry.is_symlink() and not os.path.exists(entry.path):
-                continue
-            if entry.is_dir(follow_symlinks=False):
-                if not _skip_dir(entry, skip_paths):
-                    os.mkdir(destination)
-                    _mirror(entry.path, destination, skip_paths)
-            elif entry.is_symlink() and entry.is_dir():
-                _link_dir(os.path.realpath(entry.path), destination)
-            elif entry.is_file():
-                _place_file(entry.path, destination)
-
-
-def _link_dir(source: str, target: str) -> None:
-    try:
-        os.symlink(source, target, target_is_directory=True)
-    except OSError:
-        import _winapi
-
-        _winapi.CreateJunction(source, target)
+def _temporary_folder(root: Path, output: str) -> str:
+    """In the usual place, or next to the output if only that is on the project's file system, where links work."""
+    prefix = ".uv-build-vcs-"
+    device = os.stat(root).st_dev
+    if os.stat(tempfile.gettempdir()).st_dev != device and os.path.isdir(output) and os.stat(output).st_dev == device:
+        return tempfile.mkdtemp(prefix=prefix, dir=output)
+    return tempfile.mkdtemp(prefix=prefix)
 
 
 @contextmanager
-def shadow_project(root: Path, pyproject: str, output: str, folders: set[str] | None = None) -> Iterator[Path]:
+def shadow_project(
+    root: Path, pyproject: str, output: str, folders: set[str] | None = None, outside: str = ""
+) -> Iterator[Path]:
     """Yield a copy of `root` holding `pyproject` as its pyproject.toml.
 
-    `output` is left out, and so are top-level folders missing from `folders`, unless that is None.
+    `output` is left out, and so are top-level folders missing from `folders`, unless that is None. `outside` is a
+    relative path to a file above the project, such as ../README.md, to put in the same place relative to the copy.
     """
-    temporary = tempfile.mkdtemp(prefix="uv-build-vcs-")
-    # Keep the folder name: it shows up in uv_build's messages.
-    shadow = os.path.join(os.path.realpath(temporary), root.name or "project")
+    temporary = os.path.realpath(_temporary_folder(root, output))
     try:
-        os.mkdir(shadow)
-        skip_paths = {os.path.normcase(os.path.abspath(output)), os.path.normcase(os.path.abspath(temporary))}
-        _mirror(str(root), shadow, skip_paths, folders)
+        above = os.path.normpath(outside).split(os.sep).count(os.pardir) if outside else 0
+        # Keep the folder name: it shows up in uv_build's messages.
+        shadow = os.path.join(temporary, *["up"] * above, root.name or "project")
+        os.makedirs(shadow)
+        _Mirror(str(root), shadow, [output, temporary]).run(folders)
+        if outside and os.path.isfile(root / outside):
+            copy = os.path.normpath(os.path.join(shadow, outside))
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            shutil.copyfile(root / outside, copy)
         target = os.path.join(shadow, "pyproject.toml")
         # Unlink first: writing through a hard link would change the real file.
         os.unlink(target)

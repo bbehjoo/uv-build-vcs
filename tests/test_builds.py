@@ -274,3 +274,134 @@ def test_unrelated_folders_are_left_out(project):
 
     document = read_project(project.root)
     assert folders_used(project.root, document, read_config(document)) - {""} == {"src", "README.md"}
+
+
+def compare_with_plain(make, settings="", name="mypkg", readme="README.md", prepare=lambda root: None):
+    """Build the same project with this backend and with uv_build, and require the same files in both archives."""
+    found = []
+    for folder in ("a/x", "b/x"):
+        one = make(folder, name=name, extra="[tool.uv.build-backend]\n" + settings)
+        prepare(one.root)
+        path = one.root / "pyproject.toml"
+        text = path.read_text(encoding="utf-8").replace('"README.md"', f'"{readme}"')
+        if folder == "b/x":
+            text = text.replace('dynamic = ["version"]', 'version = "2.0"')
+            text = text.replace('"uv-build-vcs", ', "").replace('"uv_build_vcs"', '"uv_build"')
+        path.write_text(text, encoding="utf-8")
+        one.commit()
+        one.tag("v2.0")
+        one.build("--sdist", "--wheel")
+        archives = sorted(one.built())
+        with zipfile.ZipFile(one.root / "dist" / archives[0]) as wheel:
+            names = {n: wheel.read(n) for n in wheel.namelist() if not n.endswith(("/WHEEL", "/RECORD"))}
+        with tarfile.open(one.root / "dist" / archives[1]) as archive:
+            found.append((archives, names, sorted(archive.getnames())))
+    assert found[0] == found[1]
+    return found[0]
+
+
+def write(root, *names):
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(name)
+
+
+def test_nothing_inside_the_package_is_left_out(make):
+    inside = ["static/node_modules/a.js", "env/pyvenv.cfg", "env/x.txt", "cache/CACHEDIR.TAG", ".tox/a", ".hg/a", "dist/a"]
+    _, wheel, _ = compare_with_plain(make, prepare=lambda root: write(root, *(f"src/mypkg/{name}" for name in inside)))
+    assert {f"mypkg/{name}" for name in inside} <= set(wheel)
+
+
+def test_default_excludes_off(make):
+    settings = "default-excludes = false\n"
+    compare_with_plain(make, settings, prepare=lambda root: write(root, "src/mypkg/__pycache__/a.pyc"))
+
+
+@pytest.mark.parametrize("module_root", ["", ".", "./"])
+@pytest.mark.parametrize("name", ["mypkg", "My-Pkg", "Foo.Bar"])
+def test_flat_layouts(make, module_root, name):
+    module = re.sub(r"[-.]", "_", name).lower()
+    compare_with_plain(
+        make, f'module-root = "{module_root}"\n', name, prepare=lambda root: write(root, f"{module}/__init__.py", "big/data.bin")
+    )
+
+
+def test_stubs(make):
+    settings = 'module-root = ""\n'
+    compare_with_plain(make, settings, "Foo-Stubs", prepare=lambda root: write(root, "foo-stubs/__init__.pyi"))
+
+
+def test_readme_above_the_project(make):
+    _, wheel, _ = compare_with_plain(make, readme="../R.md", prepare=lambda root: write(root.parent, "R.md"))
+    assert b"R.md" in wheel["mypkg-2.0.dist-info/METADATA"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs the right to make symbolic links")
+def test_links(make):
+    def prepare(root):
+        write(root, "real_assets/share/a.txt", "other/b.txt", "src/mypkg/c.txt")
+        (root / "assets").symlink_to("real_assets")
+        (root / "src/mypkg/linked").symlink_to("../../other")
+        (root / "src/mypkg/d.txt").symlink_to("c.txt")
+        (root / "src/mypkg/gone").symlink_to("nowhere")
+
+    compare_with_plain(make, 'data = { data = "assets" }\n', prepare=prepare)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs the right to make symbolic links")
+@pytest.mark.parametrize("link, goal", [("src", "real"), ("src/mypkg", "../real/mypkg")])
+def test_version_file_through_a_link_leaves_the_real_file(make, link, goal):
+    project = make(settings='version-file = "src/mypkg/_version.py"\n')
+    (project.root / "real").mkdir()
+    (project.root / "src/mypkg/_version.py").write_text("mine")
+    (project.root / link).rename(project.root / ("real/mypkg" if link != "src" else "real2"))
+    if link == "src":
+        (project.root / "real").rmdir()
+        (project.root / "real2").rename(project.root / "real")
+    (project.root / link).symlink_to(goal)
+    project.commit()
+    project.tag("v1.0")
+    project.build("--wheel")
+    assert (project.root / "real/mypkg/_version.py").read_text() == "mine"
+    assert project.git("status", "--porcelain", "--untracked-files=no") == ""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows thing")
+def test_junctions(project):
+    import _winapi
+
+    write(project.root, "other/b.txt")
+    _winapi.CreateJunction(str(project.root / "other"), str(project.root / "src/mypkg/linked"))
+    _winapi.CreateJunction(str(project.root / "src"), str(project.root / "src/mypkg/loop"))
+    project.tag("v1.0")
+    project.build("--wheel")
+    assert (project.root / "other/b.txt").read_text() == "other/b.txt"
+    assert (project.root / "src/mypkg/__init__.py").exists()
+
+
+def test_files_next_to_the_version_file_are_safe(make):
+    project = make(settings='version-file = "src/mypkg/_version.py"\n')
+    write(project.root, "src/mypkg/_version.py.tmp", "src/mypkg/_version.py")
+    project.commit()
+    project.tag("v1.0")
+    project.build("--wheel")
+    assert (project.root / "src/mypkg/_version.py.tmp").read_text() == "src/mypkg/_version.py.tmp"
+    assert (project.root / "src/mypkg/_version.py").read_text() == "src/mypkg/_version.py"
+
+
+def test_a_changed_version_variable_rebuilds_with_the_readme_settings(make, monkeypatch):
+    project = make(extra="""
+    [tool.uv]
+    cache-keys = [
+        { file = "pyproject.toml" },
+        { git = { commit = true, tags = true } },
+        { env = "UV_BUILD_VCS_VERSION_FOR_MYPKG" },
+    ]
+    """)
+    run("uv", "lock", cwd=project.root, env={"UV_BUILD_VCS_VERSION_FOR_MYPKG": "1.0"})
+    (project.root / ".git").rename(project.root.parent / "gone")
+    python = project.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    for wanted in ("1.4.0", "1.5.0"):
+        monkeypatch.setenv("UV_BUILD_VCS_VERSION_FOR_MYPKG", wanted)
+        run("uv", "sync", "--locked", "-p", sys.executable, cwd=project.root)
+        assert installed(python)[0] == wanted

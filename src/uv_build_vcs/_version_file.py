@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 from packaging.version import Version
@@ -10,12 +11,20 @@ from packaging.version import Version
 from uv_build_vcs._config import fail
 
 
-def write_version_file(root: Path, relative: str, version: str) -> None:
+def locate(root: Path, relative: str) -> Path:
+    """The real path of the version file, which must stay inside `root` even when links are followed."""
     target = Path(os.path.normpath(root / relative))
     if root not in target.parents or target.suffix != ".py":
         fail(f"version-file must be a .py file inside the project, not {relative!r}")
     if not target.parent.is_dir():
         fail(f"version-file is {relative!r}, but the folder {target.parent.name!r} does not exist")
+    parent, real_root = Path(os.path.realpath(target.parent)), Path(os.path.realpath(root))
+    if real_root != parent and real_root not in parent.parents:
+        fail(f"version-file is {relative!r}, but a link in that path leads out of the project")
+    return parent / target.name
+
+
+def write_version_file(target: Path, version: str) -> None:
     parsed = Version(version)
     parts: list[int | str] = list(parsed.release)
     if parsed.dev is not None:
@@ -26,10 +35,16 @@ def write_version_file(root: Path, relative: str, version: str) -> None:
         "# Written by uv-build-vcs at build time. Do not edit, and keep it out of git.\n"
         f"__version__ = version = {version!r}\n"
         f"__version_tuple__ = version_tuple = {tuple(parts)!r}\n"
-    )
-    if target.exists() and target.read_text(encoding="utf-8") == text:
+    ).encode()
+    if target.is_file() and target.read_bytes() == text:
         return
-    # A new file swapped in: in the copy, the old one is a hard link to the real file.
-    temporary = target.with_name(target.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, target)
+    # A new file swapped in, never a write in place: in the copy, the old one is a hard link to the real file.
+    handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".version-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(text)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, target)
+    except BaseException:
+        os.unlink(temporary)
+        raise

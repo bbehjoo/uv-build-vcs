@@ -9,11 +9,18 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import uv_build
 
-from uv_build_vcs._config import folders_used, has_dynamic_version, read_config, read_project, with_static_version
+from uv_build_vcs._config import (
+    folders_used,
+    has_dynamic_version,
+    read_config,
+    read_project,
+    readme_outside,
+    with_static_version,
+)
 from uv_build_vcs._editable import repoint
 from uv_build_vcs._shadow import shadow_project
 from uv_build_vcs._version import refuse_tracked, resolve_version
-from uv_build_vcs._version_file import write_version_file
+from uv_build_vcs._version_file import locate, write_version_file
 
 Settings = "Mapping[Any, Any] | None"
 
@@ -38,15 +45,20 @@ def _run(hook: Callable[..., str], output: str, config_settings: Settings, edita
         return hook(output, config_settings)
     config = read_config(document)
     version = resolve_version(root, str(document["project"].get("name", "")), config)
+    real_version_file = None
+    if config.version_file is not None and editable:
+        # Python will import from the real folder, so here alone the file has to be real too.
+        real_version_file = locate(root, config.version_file)
+        refuse_tracked(root, real_version_file)
+
     # Before with_static_version, which edits the document.
     folders = folders_used(root, document, config)
-    with shadow_project(root, with_static_version(document, version), output, folders) as shadow:
+    outside = readme_outside(document)
+    with shadow_project(root, with_static_version(document, version), output, folders, outside) as shadow:
         if config.version_file is not None:
-            write_version_file(shadow, config.version_file, version)
-            if editable:
-                refuse_tracked(root, config.version_file)
-                # Python will import from the real folder, so here alone the file has to be real too.
-                write_version_file(root, config.version_file, version)
+            write_version_file(locate(shadow, config.version_file), version)
+        if real_version_file is not None:
+            write_version_file(real_version_file, version)
         with _working_directory(shadow):
             name = hook(output, config_settings)
         if editable:
