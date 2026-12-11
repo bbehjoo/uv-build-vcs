@@ -3,6 +3,7 @@
 import email
 import os
 import re
+import shutil
 import sys
 import tarfile
 import zipfile
@@ -35,7 +36,7 @@ def installed(python, name="mypkg"):
 def test_uv_build_makes_both_and_changes_nothing(project):
     project.tag("v1.4.0")
     before = snapshot(project.root)
-    project.build()
+    assert "warning" not in project.build().stderr
     assert project.built() == ["mypkg-1.4.0-py3-none-any.whl", "mypkg-1.4.0.tar.gz"]
     assert snapshot(project.root) == before
     assert project.git("status", "--porcelain", "--untracked-files=no") == ""
@@ -58,6 +59,7 @@ def test_source_archive_has_a_fixed_version_and_builds_without_git(project, tmp_
     unpacked = tmp_path / "x/mypkg-1.4.0"
     text = (unpacked / "pyproject.toml").read_text(encoding="utf-8")
     assert 'version = "1.4.0"' in text and "dynamic" not in text
+    assert "uv-build-vcs" not in text and "uv_build_vcs" not in text
     run("uv", "build", "--wheel", "-o", tmp_path / "w", cwd=unpacked)
     assert [p.name for p in (tmp_path / "w").glob("*.whl")] == ["mypkg-1.4.0-py3-none-any.whl"]
 
@@ -336,29 +338,55 @@ def test_readme_above_the_project(make):
     assert b"R.md" in wheel["mypkg-2.0.dist-info/METADATA"]
 
 
+LINKS = {
+    "src": ("real", "real/mypkg/__init__.py"),
+    "src/mypkg": ("../real", "real/__init__.py"),
+    "assets": ("real", "real/share/a.txt"),
+    "src/mypkg/folder": ("../../real", "real/b.txt"),
+    "src/mypkg/file.txt": ("../../real/b.txt", "real/b.txt"),
+    "src/mypkg/gone": ("nowhere", "real/b.txt"),
+    "src/mypkg/loop": ("..", "real/b.txt"),
+}
+
+
 @pytest.mark.skipif(os.name == "nt", reason="needs the right to make symbolic links")
-def test_links(make):
-    def prepare(root):
-        write(root, "real_assets/share/a.txt", "other/b.txt", "src/mypkg/c.txt")
-        (root / "assets").symlink_to("real_assets")
-        (root / "src/mypkg/linked").symlink_to("../../other")
-        (root / "src/mypkg/d.txt").symlink_to("c.txt")
-        (root / "src/mypkg/gone").symlink_to("nowhere")
-
-    compare_with_plain(make, 'data = { data = "assets" }\n', prepare=prepare)
+@pytest.mark.parametrize("kind", ["--wheel", "--sdist"])
+@pytest.mark.parametrize("link", LINKS)
+def test_links_do_what_they_do_in_plain_uv_build(make, link, kind):
+    """uv_build accepts some links and refuses others. Either way the answer must be the same."""
+    goal, real = LINKS[link]
+    results = []
+    for folder in ("a/x", "b/x"):
+        extra = '[tool.uv.build-backend]\ndata = { data = "assets" }\n' if link == "assets" else ""
+        one = make(folder, extra=extra)
+        write(one.root, real)
+        if (one.root / link).is_dir():
+            shutil.rmtree(one.root / link)
+        (one.root / link).symlink_to(goal)
+        if folder == "b/x":
+            path = one.root / "pyproject.toml"
+            text = path.read_text(encoding="utf-8").replace('dynamic = ["version"]', 'version = "2.0"')
+            path.write_text(text.replace('"uv-build-vcs", ', "").replace('"uv_build_vcs"', '"uv_build"'), encoding="utf-8")
+        one.commit()
+        one.tag("v2.0")
+        if one.build(kind, ok=False).returncode:
+            results.append("refused")
+        elif kind == "--wheel":
+            with zipfile.ZipFile(one.root / "dist/mypkg-2.0-py3-none-any.whl") as archive:
+                results.append(archive.namelist())
+        else:
+            with tarfile.open(one.root / "dist/mypkg-2.0.tar.gz") as archive:
+                results.append(sorted(archive.getnames()))
+        assert one.git("status", "--porcelain", "--untracked-files=no") == ""
+    assert results[0] == results[1]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs the right to make symbolic links")
-@pytest.mark.parametrize("link, goal", [("src", "real"), ("src/mypkg", "../real/mypkg")])
-def test_version_file_through_a_link_leaves_the_real_file(make, link, goal):
+def test_version_file_through_a_link_leaves_the_real_file(make):
     project = make(settings='version-file = "src/mypkg/_version.py"\n')
-    (project.root / "real").mkdir()
     (project.root / "src/mypkg/_version.py").write_text("mine")
-    (project.root / link).rename(project.root / ("real/mypkg" if link != "src" else "real2"))
-    if link == "src":
-        (project.root / "real").rmdir()
-        (project.root / "real2").rename(project.root / "real")
-    (project.root / link).symlink_to(goal)
+    (project.root / "src").rename(project.root / "real")
+    (project.root / "src").symlink_to("real")
     project.commit()
     project.tag("v1.0")
     project.build("--wheel")
@@ -370,13 +398,21 @@ def test_version_file_through_a_link_leaves_the_real_file(make, link, goal):
 def test_junctions(project):
     import _winapi
 
+    (project.root / "src").rename(project.root / "real")
+    _winapi.CreateJunction(str(project.root / "real"), str(project.root / "src"))
     write(project.root, "other/b.txt")
-    _winapi.CreateJunction(str(project.root / "other"), str(project.root / "src/mypkg/linked"))
-    _winapi.CreateJunction(str(project.root / "src"), str(project.root / "src/mypkg/loop"))
+    project.git("add", "-A")
     project.tag("v1.0")
-    project.build("--wheel")
-    assert (project.root / "other/b.txt").read_text() == "other/b.txt"
-    assert (project.root / "src/mypkg/__init__.py").exists()
+    run("git", "config", "core.fsmonitor", "false", cwd=project.root)
+    before = snapshot(project.root)
+    project.build("--wheel", env={"UV_BUILD_VCS_VERSION": "1.0"})
+    assert snapshot(project.root) == before
+    # One leading back to its own parent: uv_build refuses it, and the copy must not recurse for ever.
+    _winapi.CreateJunction(str(project.root), str(project.root / "real/mypkg/loop"))
+    refused = project.build("--wheel", ok=False, env={"UV_BUILD_VCS_VERSION": "1.0"})
+    assert refused.returncode and "Traceback" not in refused.stderr
+    (project.root / "real/mypkg/loop").rmdir()
+    assert snapshot(project.root) == before
 
 
 def test_files_next_to_the_version_file_are_safe(make):

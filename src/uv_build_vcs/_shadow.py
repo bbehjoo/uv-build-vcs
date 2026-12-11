@@ -78,8 +78,6 @@ class _Mirror:
     def _link(self, entry: os.DirEntry, target: str) -> None:
         """Keep a link a link, because uv_build treats links and folders differently."""
         goal = os.path.realpath(entry.path)
-        if not os.path.exists(goal):
-            return
         inside = os.path.relpath(goal, self.real_root) if _same_drive(goal, self.real_root) else os.pardir
         if inside != os.curdir and inside.split(os.sep)[0] != os.pardir:
             self.wanted.add(name_key(inside.split(os.sep)[0]))
@@ -91,13 +89,13 @@ class _Mirror:
 
 def _make_link(goal: str, destination: str, target: str) -> None:
     """Link `target` to `destination`, which is the copy of `goal` or `goal` itself."""
-    if not os.path.exists(destination):
-        return
     is_folder = os.path.isdir(goal)
     try:
         os.symlink(destination, target, target_is_directory=is_folder)
     except OSError:
         # Windows without the right to make symbolic links.
+        if not os.path.exists(destination):
+            return
         if is_folder:
             import _winapi
 

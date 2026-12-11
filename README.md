@@ -24,7 +24,8 @@ Successfully built dist/mypkg-1.4.0.tar.gz
 Successfully built dist/mypkg-1.4.0-py3-none-any.whl
 ```
 
-Your `[tool.uv.build-backend]` settings work as before. Source archives carry a fixed version, so they build without git.
+Your `[tool.uv.build-backend]` settings work as before. Source archives carry a fixed version and
+name plain `uv_build` as their backend, so whoever builds from them needs neither git nor this package.
 
 uv keeps what it built and does not look at git again. To have `uv sync` notice new commits, tags and a version you pass in, add
 this, with your package's name in the last line:
@@ -97,8 +98,7 @@ To install only the dependencies in an earlier layer, `uv sync --locked --no-ins
 
 ## About
 
-AI tools were used to write this code. Every behaviour described here has a test that runs real builds, and those compare the result
-with plain `uv_build`, file by file.
+AI tools were used to write this code. The tests run real builds and compare the result with plain `uv_build`, file by file.
 
 ## Tests
 

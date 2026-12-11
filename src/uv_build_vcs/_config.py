@@ -6,10 +6,13 @@ import os
 import re
 import sys
 from dataclasses import dataclass, fields
+from importlib import metadata
 from pathlib import Path
 from typing import Mapping
 
 import tomlkit
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 from tomlkit.exceptions import TOMLKitError
 
 from uv_build_vcs._shadow import name_key
@@ -73,7 +76,7 @@ def read_config(document) -> Config:
 
 
 def with_static_version(document, version: str) -> str:
-    """The same pyproject.toml text with `version` fixed and taken out of `dynamic`."""
+    """The pyproject.toml of an ordinary uv_build project with this version: what the archives are made from."""
     project = document["project"]
     if "version" in project:
         fail("project.version is set and is also listed in project.dynamic. Remove one of them")
@@ -83,7 +86,27 @@ def with_static_version(document, version: str) -> str:
     if not dynamic:
         del project["dynamic"]
     project["version"] = version
+    _use_plain_uv_build(document)
     return tomlkit.dumps(document)
+
+
+def _use_plain_uv_build(document) -> None:
+    # Once the version is fixed this backend has nothing left to do, so whoever builds from the source archive does
+    # not need it. It also stops uv_build warning that its settings are there but another backend is named.
+    build = document.get("build-system")
+    if build is None or build.get("build-backend") != "uv_build_vcs":
+        return
+    build["build-backend"] = "uv_build"
+    requires = build.get("requires", [])
+    for text in [text for text in requires if _package(text) == "uv-build-vcs"]:
+        requires.remove(text)
+    if not any(_package(text) == "uv-build" for text in requires):
+        major, minor = Version(metadata.version("uv_build")).release[:2]
+        requires.append(f"uv_build>={major}.{minor},<{major}.{minor + 1}")
+
+
+def _package(requirement: str) -> str:
+    return canonicalize_name(re.split(r"[^A-Za-z0-9._-]", requirement.strip(), maxsplit=1)[0])
 
 
 def folders_used(root: Path, document, config: Config) -> set[str] | None:
