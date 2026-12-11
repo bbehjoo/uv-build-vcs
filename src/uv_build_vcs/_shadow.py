@@ -32,9 +32,11 @@ def _place_file(source: str, target: str) -> None:
     os.chmod(target, os.stat(target).st_mode | 0o200)
 
 
-def _mirror(source: str, target: str, skip_paths: set[str]) -> None:
+def _mirror(source: str, target: str, skip_paths: set[str], only: set[str] | None = None) -> None:
     with os.scandir(source) as entries:
         for entry in entries:
+            if only is not None and entry.name not in only and entry.is_dir():
+                continue
             destination = os.path.join(target, entry.name)
             if entry.is_symlink() and not os.path.exists(entry.path):
                 continue
@@ -58,15 +60,18 @@ def _link_dir(source: str, target: str) -> None:
 
 
 @contextmanager
-def shadow_project(root: Path, pyproject: str, output: str) -> Iterator[Path]:
-    """Yield a copy of `root` holding `pyproject` as its pyproject.toml. `output` is left out of the copy."""
+def shadow_project(root: Path, pyproject: str, output: str, folders: set[str] | None = None) -> Iterator[Path]:
+    """Yield a copy of `root` holding `pyproject` as its pyproject.toml.
+
+    `output` is left out, and so are top-level folders missing from `folders`, unless that is None.
+    """
     temporary = tempfile.mkdtemp(prefix="uv-build-vcs-")
     # Keep the folder name: it shows up in uv_build's messages.
     shadow = os.path.join(os.path.realpath(temporary), root.name or "project")
     try:
         os.mkdir(shadow)
         skip_paths = {os.path.normcase(os.path.abspath(output)), os.path.normcase(os.path.abspath(temporary))}
-        _mirror(str(root), shadow, skip_paths)
+        _mirror(str(root), shadow, skip_paths, folders)
         target = os.path.join(shadow, "pyproject.toml")
         # Unlink first: writing through a hard link would change the real file.
         os.unlink(target)

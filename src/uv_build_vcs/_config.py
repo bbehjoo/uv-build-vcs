@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -70,3 +71,38 @@ def with_static_version(document, version: str) -> str:
         del project["dynamic"]
     project["version"] = version
     return tomlkit.dumps(document)
+
+
+def folders_used(root: Path, document, config: Config) -> set[str] | None:
+    """The top-level folders uv_build can read from under these settings, or None if it could be any of them."""
+    project = document["project"]
+    backend = document.get("tool", {}).get("uv", {}).get("build-backend", {})
+    paths = [config.version_file or ""]
+
+    module_root = backend.get("module-root", "src")
+    if module_root:
+        paths.append(module_root)
+    else:
+        names = backend.get("module-name", project.get("name", ""))
+        names = [names] if isinstance(names, str) else list(names)
+        paths += [name.split(".")[0] for name in names] + [re.sub(r"[-.]+", "_", name) for name in names]
+    if not any((root / _top(path)).is_dir() for path in paths[1:]):
+        return None
+
+    readme = project.get("readme", "")
+    paths.append(readme if isinstance(readme, str) else readme.get("file", ""))
+    licence = project.get("license", "")
+    paths.append("" if isinstance(licence, str) else licence.get("file", ""))
+    paths += backend.get("data", {}).values()
+
+    includes = list(backend.get("source-include", []))
+    # A licence pattern without a slash, such as LICENSE*, only matches files at the top, which are always copied.
+    licences = [pattern for pattern in project.get("license-files", []) if "/" in pattern]
+    if any(re.search(r"[*?\[{]", _top(pattern)) for pattern in [*includes, *licences]):
+        return None
+    return {_top(path) for path in [*paths, *includes, *licences]}
+
+
+def _top(path: str) -> str:
+    parts = [part for part in re.split(r"[/\\]+", str(path)) if part not in ("", ".")]
+    return parts[0] if parts else ""

@@ -9,7 +9,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import uv_build
 
-from uv_build_vcs._config import has_dynamic_version, read_config, read_project, with_static_version
+from uv_build_vcs._config import folders_used, has_dynamic_version, read_config, read_project, with_static_version
 from uv_build_vcs._editable import repoint
 from uv_build_vcs._shadow import shadow_project
 from uv_build_vcs._version import resolve_version
@@ -38,7 +38,9 @@ def _run(hook: Callable[..., str], output: str, config_settings: Settings, edita
         return hook(output, config_settings)
     config = read_config(document)
     version = resolve_version(root, str(document["project"].get("name", "")), config)
-    with shadow_project(root, with_static_version(document, version), output) as shadow:
+    # Before with_static_version, which edits the document.
+    folders = folders_used(root, document, config)
+    with shadow_project(root, with_static_version(document, version), output, folders) as shadow:
         if config.version_file is not None:
             write_version_file(shadow, config.version_file, version)
             if editable:

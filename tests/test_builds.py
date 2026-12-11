@@ -8,6 +8,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+import pytest
 from conftest import UV_BUILD, run
 from packaging.requirements import Requirement
 
@@ -106,8 +107,8 @@ def test_sync_is_editable_and_follows_tags(make):
     version, file = installed(python)
     assert version == "1.4.0"
     assert Path(file).resolve() == (project.root / "src/mypkg/__init__.py").resolve()
-    (project.root / "src/mypkg/__init__.py").write_text("VALUE = 2\n")
-    assert run(python, "-c", "import mypkg; print(mypkg.VALUE)", cwd=project.root.parent).stdout.strip() == "2"
+    (project.root / "src/mypkg/__init__.py").write_text("VALUE = 22\n")
+    assert run(python, "-c", "import mypkg; print(mypkg.VALUE)", cwd=project.root.parent).stdout.strip() == "22"
     project.commit()
     run("uv", "sync", "-p", sys.executable, cwd=project.root)
     assert re.match(r"1\.4\.1\.dev1\+g", installed(python)[0])
@@ -222,3 +223,51 @@ def test_version_file(make, venv, tmp_path):
         path.write_text(re.sub('version-file = .*', f'version-file = "{bad}"', path.read_text(encoding="utf-8")), encoding="utf-8")
         result = project.build("--wheel", ok=False)
         assert result.returncode and "version-file" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "",
+        'module-root = ""\nmodule-name = "other.deep"\nnamespace = true\n',
+        'module-root = "lib/python"\n',
+        'source-include = ["docs/**", "/extra/*.txt"]\n',
+        'source-include = ["**/*.txt"]\n',
+        'source-include = ["*.txt"]\n',
+        'data = { scripts = "bin", data = "share/x" }\n',
+    ],
+)
+def test_every_layout_packs_the_same_files(make, settings):
+    """The copy leaves folders out to stay fast. It must never leave out one that uv_build would have packed."""
+    found = []
+    for folder in ("a", "b"):
+        one = make(folder, extra='[tool.uv.build-backend]\n' + settings)
+        text = (one.root / "pyproject.toml").read_text(encoding="utf-8")
+        text = text.replace("requires-python", 'license = "MIT"\nlicense-files = ["legal/*.txt", "LICEN[CS]E*"]\nrequires-python')
+        for name in (
+            "other/deep/__init__.py", "lib/python/mypkg/__init__.py", "docs/a/b.md", "extra/x.txt", "extra/y/z.txt",
+            "top.txt", "bin/run.sh", "share/x/y.dat", "share/no.dat", "legal/one.txt", "LICENSE", "unused/q.txt",
+        ):
+            (one.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (one.root / name).write_text(name)
+        if folder == "b":
+            text = text.replace('dynamic = ["version"]', 'version = "2.0"')
+            text = text.replace('"uv-build-vcs", ', "").replace('"uv_build_vcs"', '"uv_build"')
+        (one.root / "pyproject.toml").write_text(text, encoding="utf-8")
+        one.commit()
+        one.tag("v2.0")
+        one.build()
+        with zipfile.ZipFile(one.root / "dist/mypkg-2.0-py3-none-any.whl") as wheel:
+            names = sorted(wheel.namelist())
+        with tarfile.open(one.root / "dist/mypkg-2.0.tar.gz") as archive:
+            # Up to 0.12, uv_build itself packs .git and dist when source-include starts with **.
+            packed = [n for n in archive.getnames() if not re.match(r"mypkg-2\.0/(\.git|dist)(/|$)", n)]
+            found.append((names, sorted(packed)))
+    assert found[0] == found[1]
+
+
+def test_unrelated_folders_are_left_out(project):
+    from uv_build_vcs._config import folders_used, read_config, read_project
+
+    document = read_project(project.root)
+    assert folders_used(project.root, document, read_config(document)) - {""} == {"src", "README.md"}
