@@ -1,0 +1,25 @@
+[project]
+name = "uv-build-vcs"
+version = "0.1.0"
+description = "Package versions from git tags for projects that use uv's build backend"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["uv", "uv_build", "version", "git", "build-backend"]
+dependencies = [
+    "packaging>=22",
+    "tomlkit>=0.12",
+    # No upper bound on purpose: pin uv_build in your own build-system.requires.
+    "uv_build>=0.8",
+]
+
+[dependency-groups]
+dev = ["build", "pytest"]
+
+[build-system]
+requires = ["uv_build>=0.8"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,86 @@
+"""The PEP 517 and PEP 660 hooks."""
+
+from __future__ import annotations
+
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping, Sequence
+
+import uv_build
+
+from uv_build_vcs._config import has_dynamic_version, read_config, read_project, with_static_version
+from uv_build_vcs._editable import repoint
+from uv_build_vcs._shadow import shadow_project
+from uv_build_vcs._version import resolve_version
+from uv_build_vcs._version_file import write_version_file
+
+Settings = "Mapping[Any, Any] | None"
+
+
+@contextmanager
+def _working_directory(path: Path) -> Iterator[None]:
+    before = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
+def _run(hook: Callable[..., str], output: str, config_settings: Settings, editable: bool = False) -> str:
+    """Run one uv_build hook, in a copy of the project if its version has to be filled in."""
+    root = Path.cwd()
+    output = os.path.abspath(output)
+    document = read_project(root)
+    if not has_dynamic_version(document):
+        # A source archive already carries its version, so there is nothing to work out.
+        return hook(output, config_settings)
+    config = read_config(document)
+    version = resolve_version(root, str(document["project"].get("name", "")), config)
+    with shadow_project(root, with_static_version(document, version), output) as shadow:
+        if config.version_file is not None:
+            write_version_file(shadow, config.version_file, version)
+            if editable:
+                # Python will import from the real folder, so here alone the file has to be real too.
+                write_version_file(root, config.version_file, version)
+        with _working_directory(shadow):
+            name = hook(output, config_settings)
+        if editable:
+            repoint(Path(output, name), shadow, root)
+    return name
+
+
+def build_sdist(sdist_directory: str, config_settings: Settings = None) -> str:
+    return _run(uv_build.build_sdist, sdist_directory, config_settings)
+
+
+# metadata_directory is not passed on: uv_build writes the same metadata again, from the same version.
+def build_wheel(wheel_directory: str, config_settings: Settings = None, metadata_directory: str | None = None) -> str:
+    return _run(uv_build.build_wheel, wheel_directory, config_settings)
+
+
+def build_editable(
+    wheel_directory: str, config_settings: Settings = None, metadata_directory: str | None = None
+) -> str:
+    return _run(uv_build.build_editable, wheel_directory, config_settings, editable=True)
+
+
+def prepare_metadata_for_build_wheel(metadata_directory: str, config_settings: Settings = None) -> str:
+    return _run(uv_build.prepare_metadata_for_build_wheel, metadata_directory, config_settings)
+
+
+def prepare_metadata_for_build_editable(metadata_directory: str, config_settings: Settings = None) -> str:
+    return _run(uv_build.prepare_metadata_for_build_editable, metadata_directory, config_settings)
+
+
+def get_requires_for_build_sdist(config_settings: Settings = None) -> Sequence[str]:
+    return []
+
+
+def get_requires_for_build_wheel(config_settings: Settings = None) -> Sequence[str]:
+    return []
+
+
+def get_requires_for_build_editable(config_settings: Settings = None) -> Sequence[str]:
+    return []

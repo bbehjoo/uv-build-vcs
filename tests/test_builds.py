@@ -1,0 +1,224 @@
+"""Real builds through uv, pip and build. Nothing here is mocked."""
+
+import email
+import os
+import re
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+from conftest import UV_BUILD, run
+from packaging.requirements import Requirement
+
+
+def snapshot(root: Path):
+    return {
+        p.relative_to(root): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and not {".git", ".venv", "dist"} & set(p.relative_to(root).parts) and p.name != "uv.lock"
+    }
+
+
+def wheel_metadata(path):
+    with zipfile.ZipFile(path) as wheel:
+        name = next(n for n in wheel.namelist() if n.endswith(".dist-info/METADATA"))
+        return email.message_from_bytes(wheel.read(name))
+
+
+def installed(python, name="mypkg"):
+    code = f"import importlib.metadata as m, {name} as p; print(m.version('{name}')); print(p.__file__)"
+    return run(python, "-c", code, cwd=Path(python).parent).stdout.split("\n")[:2]
+
+
+def test_uv_build_makes_both_and_changes_nothing(project):
+    project.tag("v1.4.0")
+    before = snapshot(project.root)
+    project.build()
+    assert project.built() == ["mypkg-1.4.0-py3-none-any.whl", "mypkg-1.4.0.tar.gz"]
+    assert snapshot(project.root) == before
+    assert project.git("status", "--porcelain", "--untracked-files=no") == ""
+    assert wheel_metadata(project.root / "dist/mypkg-1.4.0-py3-none-any.whl")["Version"] == "1.4.0"
+
+
+def test_the_chosen_uv_build_is_the_one_used(project):
+    project.tag("v1.0")
+    project.build("--wheel")
+    with zipfile.ZipFile(project.root / "dist/mypkg-1.0-py3-none-any.whl") as wheel:
+        generator = re.search(r"Generator: uv (.+)", wheel.read("mypkg-1.0.dist-info/WHEEL").decode())[1].strip()
+    assert Requirement(UV_BUILD).specifier.contains(generator), generator
+
+
+def test_source_archive_has_a_fixed_version_and_builds_without_git(project, tmp_path):
+    project.tag("v1.4.0")
+    project.build("--sdist")
+    with tarfile.open(project.root / "dist/mypkg-1.4.0.tar.gz") as archive:
+        archive.extractall(tmp_path / "x", filter="data")
+    unpacked = tmp_path / "x/mypkg-1.4.0"
+    text = (unpacked / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "1.4.0"' in text and "dynamic" not in text
+    run("uv", "build", "--wheel", "-o", tmp_path / "w", cwd=unpacked)
+    assert [p.name for p in (tmp_path / "w").glob("*.whl")] == ["mypkg-1.4.0-py3-none-any.whl"]
+
+
+def test_same_files_as_plain_uv_build(project, make):
+    extra = """
+    [tool.uv.build-backend]
+    source-include = ["docs/**"]
+    data = { data = "assets" }
+    """
+    pair = make("a", extra=extra), make("b", extra=extra)
+    for one in pair:
+        for name in ("docs/deep/a.md", "assets/share/x.txt", "src/mypkg/sub/mod.py", "src/mypkg/py.typed", "secret.txt"):
+            (one.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (one.root / name).write_text(name)
+        one.commit()
+        one.tag("v2.0")
+    plain = pair[1].root / "pyproject.toml"
+    text = plain.read_text(encoding="utf-8").replace('dynamic = ["version"]', 'version = "2.0"')
+    text = text.replace('"uv-build-vcs", ', "").replace('"uv_build_vcs"', '"uv_build"')
+    plain.write_text(text, encoding="utf-8")
+    contents = []
+    for one in pair:
+        one.build()
+        with zipfile.ZipFile(one.root / "dist/mypkg-2.0-py3-none-any.whl") as wheel:
+            files = {n: wheel.read(n) for n in wheel.namelist()}
+        with tarfile.open(one.root / "dist/mypkg-2.0.tar.gz") as archive:
+            names = sorted(archive.getnames())
+        contents.append((files, names))
+    assert contents[0][1] == contents[1][1]
+    assert sorted(contents[0][0]) == sorted(contents[1][0])
+    for name, data in contents[0][0].items():
+        # Plain uv_build runs inside uv itself, so the generator line can name another patch release.
+        if not name.endswith((".dist-info/WHEEL", ".dist-info/RECORD")):
+            assert data == contents[1][0][name], name
+    assert "mypkg-2.0/docs/deep/a.md" in contents[0][1] and "mypkg-2.0/secret.txt" not in contents[0][1]
+
+
+def test_sync_is_editable_and_follows_tags(make):
+    project = make(extra="""
+    [tool.uv]
+    cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
+    """)
+    project.tag("v1.4.0")
+    run("uv", "sync", "-p", sys.executable, cwd=project.root)
+    python = project.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    version, file = installed(python)
+    assert version == "1.4.0"
+    assert Path(file).resolve() == (project.root / "src/mypkg/__init__.py").resolve()
+    (project.root / "src/mypkg/__init__.py").write_text("VALUE = 2\n")
+    assert run(python, "-c", "import mypkg; print(mypkg.VALUE)", cwd=project.root.parent).stdout.strip() == "2"
+    project.commit()
+    run("uv", "sync", "-p", sys.executable, cwd=project.root)
+    assert re.match(r"1\.4\.1\.dev1\+g", installed(python)[0])
+    project.tag("v1.5.0")
+    run("uv", "sync", "-p", sys.executable, cwd=project.root)
+    assert installed(python)[0] == "1.5.0"
+    run("uv", "lock", "--check", cwd=project.root)
+    assert run("uv", "run", "python", "-c", "import mypkg; print(1)", cwd=project.root).stdout.strip() == "1"
+
+
+def test_lock_file_does_not_change_with_each_commit(project):
+    project.tag("v1.4.0")
+    run("uv", "lock", cwd=project.root)
+    before = (project.root / "uv.lock").read_text()
+    project.commit()
+    run("uv", "lock", cwd=project.root)
+    assert (project.root / "uv.lock").read_text() == before
+
+
+def test_pip_and_build(project, venv, tmp_path):
+    project.tag("v1.4.0")
+    run(sys.executable, "-m", "build", "--installer", "uv", "-o", tmp_path / "o", cwd=project.root)
+    assert len(list((tmp_path / "o").glob("mypkg-1.4.0*"))) == 2
+    run("uv", "pip", "install", "-q", "-p", venv, "pip", cwd=tmp_path)
+    run(venv, "-m", "pip", "install", "-q", "-e", project.root, cwd=tmp_path)
+    version, file = installed(venv)
+    assert version == "1.4.0"
+    assert Path(file).resolve() == (project.root / "src/mypkg/__init__.py").resolve()
+    run(venv, "-m", "pip", "install", "-q", "--force-reinstall", project.root, cwd=tmp_path)
+    assert "site-packages" in installed(venv)[1]
+
+
+def test_install_from_a_git_url(project, venv, tmp_path):
+    project.tag("v1.4.0")
+    project.commit()
+    url = "mypkg @ git+" + project.root.as_uri()
+    run("uv", "pip", "install", "-q", "-p", venv, url + "@v1.4.0", cwd=tmp_path)
+    assert installed(venv)[0] == "1.4.0"
+    run("uv", "pip", "install", "-q", "-p", venv, url + "@main", cwd=tmp_path)
+    assert installed(venv)[0].startswith("1.4.1.dev1+g")
+
+
+def test_workspace_with_a_tag_prefix_per_package(make, tmp_path):
+    root = make("ws", name="root-pkg", settings='tag-prefix = "root-"\n', extra="""
+    [tool.uv.workspace]
+    members = ["packages/*"]
+    """)
+    make("ws/packages/api", name="api", settings='tag-prefix = "api-"\n', git=False)
+    make("ws/packages/web", name="web", settings='tag-prefix = "web-"\n', git=False)
+    root.commit()
+    root.tag("root-v1.0", "api-v2.0", "web-3.0")
+    root.build("--all-packages", "--wheel")
+    assert root.built() == ["api-2.0-py3-none-any.whl", "root_pkg-1.0-py3-none-any.whl", "web-3.0-py3-none-any.whl"]
+    run("uv", "sync", "--all-packages", "-p", sys.executable, cwd=root.root)
+
+
+def test_errors_are_readable(project, make):
+    result = project.build(ok=False)
+    assert result.returncode != 0
+    assert "no version tag found" in result.stderr and "Traceback" not in result.stderr
+    wrong = make("w", settings='tag_prefix = "x"\n')
+    assert "unknown setting 'tag_prefix'" in wrong.build(ok=False).stderr
+    both = make("v")
+    path = both.root / "pyproject.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace("dynamic", 'version = "1"\ndynamic'), encoding="utf-8")
+    both.commit()
+    both.tag("v1.0")
+    assert both.build(ok=False).returncode != 0
+
+
+def test_big_ignored_folders_are_not_copied(project):
+    from uv_build_vcs._shadow import shadow_project
+
+    for folder, marker in (("node_modules/x", "a.js"), ("myenv", "pyvenv.cfg"), (".git/zz", "b")):
+        (project.root / folder).mkdir(parents=True)
+        (project.root / folder / marker).write_text("x")
+    with shadow_project(project.root, "new", str(project.root / "dist")) as shadow:
+        names = {p.name for p in shadow.iterdir()}
+        assert names == {"src", "README.md", "pyproject.toml"}
+        assert (shadow / "pyproject.toml").read_text() == "new"
+    assert not shadow.exists()
+    assert "comment that must survive" in (project.root / "pyproject.toml").read_text(encoding="utf-8")
+
+
+def test_read_only_files_survive(project):
+    target = project.root / "src/mypkg/__init__.py"
+    target.chmod(0o444)
+    project.tag("v1.0")
+    project.build("--wheel")
+    assert not os.access(target, os.W_OK)
+    target.chmod(0o644)
+
+
+def test_version_file(make, venv, tmp_path):
+    project = make(settings='version-file = "src/mypkg/_version.py"\n')
+    (project.root / ".gitignore").write_text("_version.py\n")
+    project.commit()
+    project.tag("v1.4.0")
+    real = project.root / "src/mypkg/_version.py"
+    real.write_text("stale = True\n")
+    project.build()
+    assert real.read_text() == "stale = True\n"
+    with zipfile.ZipFile(project.root / "dist/mypkg-1.4.0-py3-none-any.whl") as wheel:
+        scope = {}
+        exec(wheel.read("mypkg/_version.py"), scope)
+    assert scope["__version__"] == "1.4.0" and scope["version_tuple"] == (1, 4, 0)
+    run("uv", "pip", "install", "-q", "-p", venv, "-e", project.root, cwd=tmp_path)
+    code = "from mypkg._version import version; print(version)"
+    assert run(venv, "-c", code, cwd=tmp_path).stdout.strip() == "1.4.0"
+    for bad in ("../x.py", "src/mypkg/v.txt", "src/none/v.py"):
+        path = project.root / "pyproject.toml"
+        path.write_text(re.sub('version-file = .*', f'version-file = "{bad}"', path.read_text(encoding="utf-8")), encoding="utf-8")
+        result = project.build("--wheel", ok=False)
+        assert result.returncode and "version-file" in result.stderr
