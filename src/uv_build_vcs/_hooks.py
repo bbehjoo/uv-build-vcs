@@ -12,7 +12,7 @@ import uv_build
 from uv_build_vcs._config import folders_used, has_dynamic_version, read_config, read_project, with_static_version
 from uv_build_vcs._editable import repoint
 from uv_build_vcs._shadow import shadow_project
-from uv_build_vcs._version import resolve_version
+from uv_build_vcs._version import refuse_tracked, resolve_version
 from uv_build_vcs._version_file import write_version_file
 
 Settings = "Mapping[Any, Any] | None"
@@ -44,6 +44,7 @@ def _run(hook: Callable[..., str], output: str, config_settings: Settings, edita
         if config.version_file is not None:
             write_version_file(shadow, config.version_file, version)
             if editable:
+                refuse_tracked(root, config.version_file)
                 # Python will import from the real folder, so here alone the file has to be real too.
                 write_version_file(root, config.version_file, version)
         with _working_directory(shadow):

@@ -14,6 +14,19 @@ from uv_build_vcs._config import Config, fail
 
 ENV = "UV_BUILD_VCS_VERSION"
 
+# git exports these to its hooks. Passed on, they would make every question below about the hook's repository,
+# even when the package being built lives in another one.
+HOOK_VARIABLES = {
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_PREFIX",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+}
+
 
 class NoVersion(Exception):
     """Git has no answer. The message says why."""
@@ -51,8 +64,11 @@ def _checked(version: str, source: str) -> str:
 
 
 def _git(root: Path, *args: str) -> str:
+    environment = {name: value for name, value in os.environ.items() if name.upper() not in HOOK_VARIABLES}
     try:
-        result = subprocess.run(["git", *args], cwd=root, capture_output=True, encoding="utf-8", errors="replace")
+        result = subprocess.run(
+            ["git", *args], cwd=root, env=environment, capture_output=True, encoding="utf-8", errors="replace"
+        )
     except FileNotFoundError:
         raise NoVersion("git is not installed, so the version cannot be read from a tag") from None
     if result.returncode != 0:
@@ -67,6 +83,17 @@ def _succeeds(root: Path, *args: str) -> bool:
     except NoVersion:
         return False
     return True
+
+
+def refuse_tracked(root: Path, version_file: str) -> None:
+    """Writing a file git tracks would count as an uncommitted change and alter the next version."""
+    if _succeeds(root, "ls-files", "--error-unmatch", "--", version_file):
+        fail(f"version-file {version_file} is tracked by git. Run `git rm --cached {version_file}` and add it to .gitignore")
+
+
+def _tags(root: Path, *which: str) -> list[str]:
+    # Not `git tag`: its output follows the user's column and colour settings.
+    return _git(root, "for-each-ref", "--format=%(refname:strip=2)", *which, "refs/tags").splitlines()
 
 
 def _tag_regex(config: Config) -> re.Pattern[str]:
@@ -104,13 +131,13 @@ def _from_git(root: Path, config: Config) -> str:
         raise NoVersion(f"{root / 'pyproject.toml'} is ignored by the git repository around it")
 
     changed = not config.ignore_dirty and bool(_git(root, "status", "--porcelain", "--untracked-files=no"))
-    here = _versions(_git(root, "tag", "--points-at", "HEAD").splitlines(), regex)
+    here = _versions(_tags(root, "--points-at", "HEAD"), regex)
     if here and not changed:
         return str(max(here))
 
     # The highest release in this commit's history, not the nearest: after a hotfix branch is merged back,
     # the nearest tag can be older than the last release.
-    reachable = here or _versions(_git(root, "tag", "--merged", "HEAD").splitlines(), regex)
+    reachable = here or _versions(_tags(root, "--merged", "HEAD"), regex)
     if not reachable:
         if _git(root, "rev-parse", "--is-shallow-repository") == "true":
             raise NoVersion(

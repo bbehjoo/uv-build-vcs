@@ -61,7 +61,23 @@ All optional, under `[tool.uv-build-vcs]`.
 `UV_BUILD_VCS_VERSION` overrides git. With several packages use `UV_BUILD_VCS_VERSION_FOR_MYPKG`, because the first one also
 applies to any dependency built from source with this backend.
 
+## CI and Docker
+
 In GitHub Actions, set `fetch-depth: 0` on `actions/checkout`, or tags are missing.
+
+A Docker build usually has no `.git`, so pass the version in:
+
+```dockerfile
+ARG VERSION
+ENV UV_BUILD_VCS_VERSION_FOR_MYPKG=$VERSION
+RUN uv sync --locked
+```
+
+```console
+$ docker build --build-arg VERSION=1.4.0 .
+```
+
+To install only the dependencies in an earlier layer, `uv sync --locked --no-install-project` does not build your project.
 
 ## Limits
 

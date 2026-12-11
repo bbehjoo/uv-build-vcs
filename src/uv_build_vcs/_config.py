@@ -31,7 +31,8 @@ _TYPES = {"local": bool, "ignore-dirty": bool}
 
 def read_project(root: Path):
     path = root / "pyproject.toml"
-    with path.open(encoding="utf-8", newline="") as file:
+    # utf-8-sig, because some Windows editors put a byte order mark in front.
+    with path.open(encoding="utf-8-sig", newline="") as file:
         document = tomlkit.parse(file.read())
     if "project" not in document:
         fail(f"{path} has no [project] table")

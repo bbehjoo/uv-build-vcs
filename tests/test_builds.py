@@ -218,6 +218,9 @@ def test_version_file(make, venv, tmp_path):
     run("uv", "pip", "install", "-q", "-p", venv, "-e", project.root, cwd=tmp_path)
     code = "from mypkg._version import version; print(version)"
     assert run(venv, "-c", code, cwd=tmp_path).stdout.strip() == "1.4.0"
+    project.git("add", "-f", "src/mypkg/_version.py")
+    refused = run("uv", "pip", "install", "-p", venv, "--reinstall", "-e", project.root, cwd=tmp_path, ok=False)
+    assert "is tracked by git" in refused.stderr
     for bad in ("../x.py", "src/mypkg/v.txt", "src/none/v.py"):
         path = project.root / "pyproject.toml"
         path.write_text(re.sub('version-file = .*', f'version-file = "{bad}"', path.read_text(encoding="utf-8")), encoding="utf-8")

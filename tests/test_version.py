@@ -143,3 +143,39 @@ def test_ignored_copy_does_not_take_the_outer_version(project, make, capsys):
     with pytest.raises(SystemExit):
         version(inner)
     assert "is ignored" in capsys.readouterr().err
+
+
+def test_git_display_settings_do_not_matter(project):
+    for number in range(30):
+        project.tag(f"v1.{number}.0")
+    for name, value in (("column.ui", "always"), ("color.ui", "always"), ("status.branch", "true"), ("core.abbrev", "12")):
+        project.git("config", name, value)
+    assert version(project) == "1.29.0"
+    project.commit()
+    assert version(project, local=False) == "1.29.1.dev1"
+
+
+def test_inside_a_git_hook_of_another_repository(project, make, monkeypatch):
+    other = make("other")
+    other.tag("v9.9.9")
+    project.tag("v1.4.0")
+    monkeypatch.setenv("GIT_DIR", str(other.root / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other.root / ".git/index"))
+    assert version(project) == "1.4.0"
+
+
+def test_worktree_submodule_and_subfolder(project, tmp_path):
+    from conftest import Project, run
+
+    project.tag("v1.4.0")
+    project.git("worktree", "add", "-q", str(tmp_path / "tree"))
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    run("git", "init", "-q", cwd=outer)
+    run("git", "-c", "protocol.file.allow=always", "submodule", "add", "-q", project.root.as_uri(), "sub", cwd=outer)
+    (project.root / "deep/er").mkdir(parents=True)
+    (project.root / "deep/er/pyproject.toml").write_text("")
+    for place in (tmp_path / "tree", outer / "sub", project.root / "deep/er"):
+        one = Project.__new__(Project)
+        one.root, one.name = place, "mypkg"
+        assert version(one) == "1.4.0", place
