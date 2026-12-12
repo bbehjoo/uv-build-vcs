@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import errno
 import os
+import re
+import signal
+import sys
+import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
@@ -21,7 +26,7 @@ from uv_build_vcs._config import (
 )
 from uv_build_vcs._editable import repoint
 from uv_build_vcs._shadow import shadow_project
-from uv_build_vcs._version import refuse_tracked, resolve_version
+from uv_build_vcs._version import commit_id, refuse_tracked, resolve_version
 from uv_build_vcs._version_file import locate, write_version_file
 
 Settings = "Mapping[Any, Any] | None"
@@ -37,14 +42,44 @@ def _working_directory(path: Path) -> Iterator[None]:
         os.chdir(before)
 
 
+@contextmanager
+def _clean_up_when_stopped() -> Iterator[None]:
+    """A build stopped with SIGTERM, as CI and process managers stop things, still removes its temporary copy."""
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
+        yield
+        return
+    before = signal.signal(signal.SIGTERM, lambda number, frame: sys.exit(128 + number))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def _longest_path(root: Path) -> int:
+    longest = 0
+    for folder, folders, files in os.walk(root):
+        folders[:] = [name for name in folders if name not in (".git", "node_modules", ".venv")]
+        longest = max([longest, *(len(os.path.join(folder, name)) for name in files)])
+    return longest - len(str(root))
+
+
 def _run(hook: Callable[..., str], output: str, config_settings: Settings, editable: bool = False) -> str:
     try:
-        return _build(hook, output, config_settings, editable)
+        with _clean_up_when_stopped():
+            return _build(hook, output, config_settings, editable)
     except OSError as error:
         # A file that cannot be read or written is the user's to fix, and a traceback hides which one it is.
         variable = "TEMP" if os.name == "nt" else "TMPDIR"
         hint = ""
-        if getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG:
+        # Name the user's file, not its copy.
+        copy = re.compile(r"^.*?[\\/]\.uv-build-vcs-[^\\/]+[\\/](?:up[\\/])*[^\\/]+")
+        names = [copy.sub(lambda _: str(Path.cwd()), str(name)) for name in (error.filename, error.filename2) if name]
+        message = f"{error.strerror or error}: {' and '.join(names)}" if names and error.strerror else copy.sub(lambda _: str(Path.cwd()), str(error))
+        # Past 260 characters Windows says "cannot find the path" as often as "too long".
+        too_long = getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG
+        if os.name == "nt" and not too_long and getattr(error, "winerror", None) in (2, 3):
+            too_long = len(tempfile.gettempdir()) + 40 + _longest_path(Path.cwd()) >= 260
+        if too_long:
             hint = f". The temporary copy of the project has longer paths than the project. Point {variable} at a shorter folder"
             hint += ", or turn on long paths in Windows" if os.name == "nt" else ""
         elif error.errno == errno.ENOSPC:
@@ -52,7 +87,7 @@ def _run(hook: Callable[..., str], output: str, config_settings: Settings, edita
                 ". The temporary copy holds every file at the top of the project and the folders the build reads. "
                 f"Point {variable} at a folder with more room"
             )
-        fail(f"{error}{hint}")
+        fail(f"{message}{hint}")
         raise
 
 
@@ -79,9 +114,9 @@ def _build(hook: Callable[..., str], output: str, config_settings: Settings, edi
     outside = files_outside(document)
     with shadow_project(root, with_static_version(document, version), output, folders, outside) as shadow:
         if config.version_file is not None:
-            write_version_file(locate(shadow, config.version_file), version)
+            write_version_file(locate(shadow, config.version_file), version, commit_id(root))
         if real_version_file is not None:
-            write_version_file(real_version_file, version)
+            write_version_file(real_version_file, version, commit_id(root))
         with _working_directory(shadow):
             name = hook(output, config_settings)
         if editable:

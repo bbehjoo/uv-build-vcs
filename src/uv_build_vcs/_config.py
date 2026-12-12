@@ -33,6 +33,7 @@ class Config:
     version_file: str | None = None
     local: bool = True
     ignore_dirty: bool = False
+    version_scheme: str = "patch"
 
 
 _TYPES = {"local": bool, "ignore-dirty": bool}
@@ -82,6 +83,8 @@ def read_config(document) -> Config:
             fail(f"{key!r} in [tool.uv-build-vcs] must be a {'true or false value' if expected is bool else 'string'}")
         values[key.replace("-", "_")] = bool(value) if expected is bool else str(value)
     config = Config(**values)
+    if config.version_scheme not in ("patch", "minor", "post"):
+        fail('version-scheme in [tool.uv-build-vcs] must be "patch", "minor" or "post"')
     if config.tag_prefix is not None and config.tag_pattern is not None:
         fail("set tag-prefix or tag-pattern in [tool.uv-build-vcs], not both")
     return config

@@ -53,9 +53,30 @@ cache-keys = [
 | 3 commits later | `1.4.1.dev3+g1a2b3c4` |
 | On the tag, with uncommitted changes to tracked files | `1.4.1.dev0+g1a2b3c4.dirty`, and a message |
 | No tag, or a shallow clone without one | An error that says what to do. Never `0.0.0` |
+| A shallow clone that has a tag, not on it | A development version and a warning: a release outside the fetched history would make it too low |
 
 After a tag it counts from the **highest** version in the commit's history, not the nearest tag, so merging a hotfix branch
-back does not lower the version. A tag that is only a long number, such as `20240115`, is not taken as a version.
+back does not lower the version. A higher tag outside that history, as on a maintenance branch or after a release branch was merged by
+squash or rebase, is named in a warning. A tag that is only a long number, such as `20240115`, is not taken as a version.
+
+### Source archives from GitHub
+
+GitHub's tarball of a tag has no `.git`. To have it carry its version, as with setuptools-scm, add `.git_archival.txt`:
+
+```text
+node: $Format:%H$
+node-date: $Format:%cI$
+describe-name: $Format:%(describe:tags=true,match=*[0-9]*)$
+ref-names: $Format:%D$
+```
+
+and this line to `.gitattributes`:
+
+```text
+.git_archival.txt export-subst
+```
+
+Without it, an install from such an archive fails, or quietly takes `fallback-version` if you set one.
 
 ## Settings
 
@@ -66,9 +87,10 @@ All optional, under `[tool.uv-build-vcs]`.
 | `tag-prefix` | `"api-"` reads `api-v1.2.0` and `api-1.2.0`. For several packages in one repository. |
 | `tag-pattern` | A regular expression with a group named `version`, for other tag styles. It has to match the whole tag. |
 | `local` | `false` drops `+g1a2b3c4`, which PyPI does not accept. |
-| `version-file` | `"src/mypkg/_version.py"` puts the version in a Python file inside the package. It must be a file of its own that git does not track: the build writes over it, and editable installs write it in your real folder. |
+| `version-file` | `"src/mypkg/_version.py"` puts `version`, `version_tuple` and `commit_id` in a Python file inside the package, as setuptools-scm does. It must be a file of its own that git does not track: the build writes over it, and editable installs write it in your real folder. |
 | `fallback-version` | Used when git has no answer. `uv build` says so, but `uv sync` hides the message, so you may get this version without noticing. |
-| `ignore-dirty` | `true` uses the tag even with uncommitted changes. |
+| `ignore-dirty` | `true` uses the tag even with uncommitted changes. uv-dynamic-versioning does this by default. |
+| `version-scheme` | What comes after a tag: `"patch"` (default) gives `1.4.1.dev3`, `"minor"` gives `1.5.0.dev3`, and `"post"` gives `1.4.0.post3`, as setuptools-scm's post-release scheme does. |
 
 `UV_BUILD_VCS_VERSION` overrides git. With several packages use `UV_BUILD_VCS_VERSION_FOR_MYPKG`, because the first one also
 applies to any dependency built from source with this backend. The name is your package's name in capitals with `_` for anything
@@ -76,7 +98,8 @@ that is not a letter or a digit, so `my-pkg.sub` reads `UV_BUILD_VCS_VERSION_FOR
 
 ## CI and Docker
 
-In GitHub Actions, set `fetch-depth: 0` on `actions/checkout`, or tags are missing.
+In GitHub Actions, set `fetch-depth: 0` on `actions/checkout`, or tags are missing. A workflow that runs on a pushed tag gets that
+tag at any depth, so a release build is right either way. A partial depth, such as 20, gives a development version and a warning.
 
 A Docker build usually has no `.git`, so pass the version in. Add the `cache-keys` above, or a cached build can keep the old one.
 
@@ -97,14 +120,21 @@ To install only the dependencies in an earlier layer, `uv sync --locked --no-ins
 
 ## Limits
 
-- Slower than plain `uv_build`, which uv runs inside itself. This one needs an isolated environment, like hatchling does.
+- Slower than plain `uv_build`, which uv runs inside itself. This one needs an isolated environment, like hatchling does, and copies
+  the project: for 20,000 files on Windows a build took 30 seconds against 8.
+- Only `version` can be dynamic, as with `uv_build`. Projects that make their readme at build time, or pin their own packages to
+  `=={{ version }}`, need another backend.
+- Code that asks the old tool for the version when it runs, such as versioningit's `get_version()` in `_version.py`, has to read
+  `importlib.metadata.version()` or the `version-file` first.
+- A build that is killed outright leaves its copy in the temporary folder. The next build removes copies older than six hours. On
+  Windows the copy's files are hard links to yours, so do not edit them.
 - With a `source-include` that can match anywhere, such as `**/*.txt`, top-level `.git`, `node_modules`, virtual environments and tool
   caches are still left out. Folders you name in the settings are always packed whole.
 - Uncommitted changes count for the whole repository. With several packages in one, a change in one marks the others `.dirty` too.
 - Off Windows the copy is a real one, in the temporary folder: every file at the top of the project and the folders the build reads.
   A very large file there costs time, and the build stops if the temporary folder is too small. Point `TMPDIR` at a bigger one.
 - On Windows without long paths turned on, the copy's paths are about 50 characters longer than yours, so a project with paths over
-  some 200 characters can fail where plain `uv_build` does not. The message says so. Point `TEMP` at a shorter folder.
+  some 200 characters can fail where plain `uv_build` does not. The message says so, and names your file. Point `TEMP` at a shorter folder.
 - `uv build --list` works only for uv's own backend.
 - git only, and Python code only, as with `uv_build`.
 

@@ -32,6 +32,10 @@ HOOK_VARIABLES = {
 class NoVersion(Exception):
     """Git has no answer. The message says why."""
 
+    def __init__(self, message: str, repository: bool = True) -> None:
+        super().__init__(message)
+        self.repository = repository  # False when there is no repository to tag
+
 
 def env_names(project_name: str) -> list[str]:
     suffix = re.sub(r"[^A-Za-z0-9]+", "_", project_name).upper()
@@ -46,13 +50,18 @@ def resolve_version(root: Path, project_name: str, config: Config) -> str:
     try:
         return _from_git(root, config)
     except NoVersion as problem:
+        # A source archive made by git, such as GitHub's tarball of a tag, has no .git but can carry the answer.
+        archived = _from_archive(root, config)
+        if archived is not None:
+            return archived
         if config.fallback_version is not None:
             _warn(f"{problem}. Using fallback-version {config.fallback_version}")
             return _checked(config.fallback_version, "fallback-version")
-        fail(
-            f"{problem}.\n  Create a tag such as {config.tag_prefix or 'v'}1.0.0, or set {ENV}, "
-            "or set fallback-version in [tool.uv-build-vcs]."
-        )
+        if problem.repository:
+            advice = f"Create a tag such as {config.tag_prefix or 'v'}1.0.0, or set {env_names(project_name)[0]}"
+        else:
+            advice = f"Build inside the git repository, or set {env_names(project_name)[0]}"
+        fail(f"{problem}.\n  {advice}, or set fallback-version in [tool.uv-build-vcs].")
         raise
 
 
@@ -71,7 +80,7 @@ def _git(root: Path, *args: str) -> str:
             ["git", *args], cwd=root, env=environment, capture_output=True, encoding="utf-8", errors="replace"
         )
     except FileNotFoundError:
-        raise NoVersion("git is not installed, so the version cannot be read from a tag") from None
+        raise NoVersion("git is not installed, so the version cannot be read from a tag", repository=False) from None
     if result.returncode != 0:
         detail = " ".join(result.stderr.split()) or f"exit code {result.returncode}"
         raise NoVersion(f"`git {args[0]}` failed in {root}: {detail}")
@@ -135,12 +144,15 @@ def _highest(names: list[str], regex: re.Pattern[str]) -> Tag | None:
 
 def _from_git(root: Path, config: Config) -> str:
     regex = _tag_regex(config)
-    _git(root, "rev-parse", "--show-toplevel")
+    try:
+        _git(root, "rev-parse", "--show-toplevel")
+    except NoVersion as problem:
+        raise NoVersion(str(problem), repository=False) from None
     if not _succeeds(root, "rev-parse", "--verify", "HEAD"):
         raise NoVersion("the git repository has no commits yet, so commit first")
     if not _succeeds(root, "ls-files", "--error-unmatch", "pyproject.toml"):
         # A copy unpacked inside someone else's repository must not take that repository's version.
-        raise NoVersion(f"{root / 'pyproject.toml'} is not tracked by the git repository around it")
+        raise NoVersion(f"{root / 'pyproject.toml'} is not tracked by the git repository around it", repository=False)
 
     changed = []
     if not config.ignore_dirty:
@@ -166,11 +178,72 @@ def _from_git(root: Path, config: Config) -> str:
             "development version. Commit them and tag that commit, or set ignore-dirty = true in "
             "[tool.uv-build-vcs] to use the tag anyway"
         )
+    _warn_if_too_low(root, regex, last)
     distance = int(_git(root, "rev-list", "--count", f"refs/tags/{last.name}..HEAD"))
-    version = next_development_version(last.version, distance)
+    version = next_development_version(last.version, distance, config.version_scheme)
     if config.local:
         version += "+g" + _git(root, "rev-parse", "--short", "HEAD") + (".dirty" if changed else "")
     return str(Version(version))
+
+
+def _warn_if_too_low(root: Path, regex: re.Pattern[str], last: Tag) -> None:
+    """A development version counts from the highest tag in this commit's history, which a shallow clone may cut short."""
+    if _git(root, "rev-parse", "--is-shallow-repository") == "true":
+        _warn(
+            f"this is a shallow clone, so the version counts from {last.name}, the highest tag in the history fetched. "
+            "A release outside it would make this version too low. Fetch the whole history (fetch-depth: 0 in GitHub Actions)"
+        )
+        return
+    higher = _highest(_tags(root), regex)
+    if higher and higher.version > last.version:
+        _warn(
+            f"tag {higher.name} is higher than {last.name} but not in this commit's history, so the version counts from "
+            f"{last.name}. That is right on a maintenance branch. If {higher.name} was merged by squash or rebase, tag "
+            "this branch again"
+        )
+
+
+def _from_archive(root: Path, config: Config) -> str | None:
+    """The version from .git_archival.txt, as git writes it into an archive, or None if there is none to read."""
+    path = root / ".git_archival.txt"
+    if not path.is_file():
+        return None
+    fields = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        key, colon, value = line.partition(":")
+        if colon:
+            fields[key.strip()] = value.strip()
+    regex = _tag_regex(config)
+    describe = fields.get("describe-name", "")
+    # Not filled in: a checkout, not an archive, or a git too old for describe.
+    if describe and "$Format" not in describe and "%(" not in describe:
+        match = re.fullmatch(r"(?P<tag>.+?)(?:-(?P<distance>\d+)-g(?P<hash>[0-9a-f]+))?", describe)
+        tag = _highest([match["tag"]], regex) if match else None
+        if tag:
+            if not match["distance"] or match["distance"] == "0":
+                return str(tag.version)
+            version = next_development_version(tag.version, int(match["distance"]), config.version_scheme)
+            return str(Version(version + (f"+g{match['hash']}" if config.local else "")))
+    refs = fields.get("ref-names", "")
+    if "$Format" not in refs:
+        tag = _highest([ref.strip()[len("tag:") :].strip() for ref in refs.split(",") if ref.strip().startswith("tag:")], regex)
+        if tag:
+            return str(tag.version)
+    return None
+
+
+def commit_id(root: Path) -> str | None:
+    """The commit as setuptools_scm names it, g and a short hash, for the version file."""
+    try:
+        return "g" + _git(root, "rev-parse", "--short", "HEAD")
+    except NoVersion:
+        pass
+    path = root / ".git_archival.txt"
+    if path.is_file():
+        node = re.search(r"^node:\s*([0-9a-f]{7,})\s*$", path.read_text(encoding="utf-8", errors="replace"), re.M)
+        if node:
+            return "g" + node[1][:7]
+    return None
 
 
 def _warn(message: str) -> None:
@@ -190,10 +263,22 @@ def _why_no_tag(root: Path) -> str:
     return "no version tag found in this commit's history"
 
 
-def next_development_version(last: Version, distance: int) -> str:
-    """`.devN` of whatever would come after `last`, so it sorts above `last` and below the next release."""
+def next_development_version(last: Version, distance: int, scheme: str = "patch") -> str:
+    """`.devN` of whatever would come after `last`, so it sorts above `last` and below the next release.
+
+    "minor" counts towards the next minor release instead of the next patch. "post" gives `last.postN` with no `.dev`,
+    as setuptools_scm's post-release scheme does: it sorts above `last` and keeps `== last.*` pins satisfied.
+    """
     epoch = f"{last.epoch}!" if last.epoch else ""
     release = list(last.release)
+    plain = last.pre is None and last.post is None and last.dev is None
+    if scheme == "post" and last.dev is None:
+        pre = f"{last.pre[0]}{last.pre[1]}" if last.pre else ""
+        return f"{epoch}{'.'.join(map(str, release))}{pre}.post{(last.post or 0) + distance}"
+    if scheme == "minor" and plain:
+        release = (release + [0])[:max(2, len(release))]
+        release[1:] = [release[1] + 1] + [0] * (len(release) - 2)
+        return f"{epoch}{'.'.join(map(str, release))}.dev{distance}"
     stage = f"{last.pre[0]}{last.pre[1]}" if last.pre else ""
     if last.dev is not None:
         # Already a development version: keep counting from it.

@@ -26,7 +26,7 @@ def locate(root: Path, relative: str) -> Path:
     return parent / target.name
 
 
-def write_version_file(target: Path, version: str) -> None:
+def write_version_file(target: Path, version: str, commit: str | None = None) -> None:
     parsed = Version(version)
     # The same parts, in the same order, as setuptools_scm writes.
     parts: list[int | str] = list(parsed.release)
@@ -44,6 +44,7 @@ def write_version_file(target: Path, version: str) -> None:
         "# Written by uv-build-vcs at build time. Do not edit, and keep it out of git.\n"
         f"__version__ = version = {version!r}\n"
         f"__version_tuple__ = version_tuple = {tuple(parts)!r}\n"
+        f"__commit_id__ = commit_id = {commit!r}\n"
     ).encode()
     if target.is_file() and target.read_bytes() == text:
         return

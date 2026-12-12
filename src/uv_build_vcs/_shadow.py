@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Sequence
@@ -151,13 +152,33 @@ def _place_file(source: str, target: str) -> None:
     os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
 
 
+STALE_AFTER = 6 * 60 * 60  # seconds: no build takes that long, so a copy this old was left by one that was killed
+
+
+def _remove_stale(folder: str, prefix: str) -> None:
+    """Copies left by builds that were killed outright, which no cleanup handler can catch."""
+    try:
+        entries = list(os.scandir(folder))
+    except OSError:
+        return
+    now = time.time()
+    for entry in entries:
+        try:
+            if entry.name.startswith(prefix) and entry.is_dir(follow_symlinks=False) and now - entry.stat().st_mtime > STALE_AFTER:
+                shutil.rmtree(entry.path, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def _temporary_folder(root: Path, output: str) -> str:
     """In the usual place, or next to the output if only that is on the project's drive, where hard links work."""
     prefix = ".uv-build-vcs-"
+    _remove_stale(tempfile.gettempdir(), prefix)
     if os.name == "nt":
         device = os.stat(root).st_dev
         elsewhere = os.stat(tempfile.gettempdir()).st_dev != device
         if elsewhere and os.path.isdir(output) and os.stat(output).st_dev == device:
+            _remove_stale(output, prefix)
             return tempfile.mkdtemp(prefix=prefix, dir=output)
     return tempfile.mkdtemp(prefix=prefix)
 
