@@ -1,4 +1,4 @@
-"""A throwaway copy of the project with a different pyproject.toml, made of hard links where possible."""
+"""A throwaway copy of the project with a different pyproject.toml. Hard links on Windows, real copies elsewhere."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Sequence
 
 # At the top of a project these are never packed on purpose, and often huge. A folder that the settings name is
 # always copied whole, whatever it is called and whatever is in it.
@@ -135,6 +135,11 @@ def _same_drive(one: str, other: str) -> bool:
 
 
 def _place_file(source: str, target: str) -> None:
+    if os.name != "nt":
+        # No hard links here: making and removing one moves the real file's change time, and uv and git both take
+        # that for an edit. uv would then build the project again on every sync.
+        shutil.copy2(source, target)
+        return
     # A read-only file is copied: deleting a hard link to it on Windows would clear the flag on the original.
     if os.access(source, os.W_OK):
         try:
@@ -147,34 +152,37 @@ def _place_file(source: str, target: str) -> None:
 
 
 def _temporary_folder(root: Path, output: str) -> str:
-    """In the usual place, or next to the output if only that is on the project's file system, where links work."""
+    """In the usual place, or next to the output if only that is on the project's drive, where hard links work."""
     prefix = ".uv-build-vcs-"
-    device = os.stat(root).st_dev
-    if os.stat(tempfile.gettempdir()).st_dev != device and os.path.isdir(output) and os.stat(output).st_dev == device:
-        return tempfile.mkdtemp(prefix=prefix, dir=output)
+    if os.name == "nt":
+        device = os.stat(root).st_dev
+        elsewhere = os.stat(tempfile.gettempdir()).st_dev != device
+        if elsewhere and os.path.isdir(output) and os.stat(output).st_dev == device:
+            return tempfile.mkdtemp(prefix=prefix, dir=output)
     return tempfile.mkdtemp(prefix=prefix)
 
 
 @contextmanager
 def shadow_project(
-    root: Path, pyproject: str, output: str, folders: set[str] | None = None, outside: str = ""
+    root: Path, pyproject: str, output: str, folders: set[str] | None = None, outside: Sequence[str] = ()
 ) -> Iterator[Path]:
     """Yield a copy of `root` holding `pyproject` as its pyproject.toml.
 
-    `output` is left out, and so are top-level folders missing from `folders`, unless that is None. `outside` is a
-    relative path to a file above the project, such as ../README.md, to put in the same place relative to the copy.
+    `output` is left out, and so are top-level folders missing from `folders`, unless that is None. `outside` are
+    relative paths to files above the project, such as ../README.md, to put in the same place relative to the copy.
     """
     temporary = os.path.realpath(_temporary_folder(root, output))
     try:
-        above = os.path.normpath(outside).split(os.sep).count(os.pardir) if outside else 0
+        above = max((os.path.normpath(path).split(os.sep).count(os.pardir) for path in outside), default=0)
         # Keep the folder name: it shows up in uv_build's messages.
         shadow = os.path.join(temporary, *["up"] * above, root.name or "project")
         os.makedirs(shadow)
         _Mirror(str(root), shadow, [output, temporary]).run(folders)
-        if outside and os.path.isfile(root / outside):
-            copy = os.path.normpath(os.path.join(shadow, outside))
-            os.makedirs(os.path.dirname(copy), exist_ok=True)
-            shutil.copyfile(root / outside, copy)
+        for path in outside:
+            if os.path.isfile(root / path):
+                copy = os.path.normpath(os.path.join(shadow, path))
+                os.makedirs(os.path.dirname(copy), exist_ok=True)
+                shutil.copyfile(root / path, copy)
         target = os.path.join(shadow, "pyproject.toml")
         # Unlink first: writing through a hard link would change the real file.
         os.unlink(target)

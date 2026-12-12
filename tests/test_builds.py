@@ -43,6 +43,37 @@ def test_uv_build_makes_both_and_changes_nothing(project):
     assert wheel_metadata(project.root / "dist/mypkg-1.4.0-py3-none-any.whl")["Version"] == "1.4.0"
 
 
+def test_a_build_leaves_the_change_time_of_every_file_alone(project):
+    def change_times():
+        files = (p for p in project.root.rglob("*") if p.is_file() and ".git" not in p.parts)
+        return {path: path.stat().st_ctime_ns for path in files}
+
+    project.tag("v1.4.0")
+    before = change_times()
+    project.build()
+    after = change_times()
+    assert {path: after[path] for path in before} == before
+
+
+README_KEYS = """
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { git = { commit = true, tags = true } },
+    { env = "UV_BUILD_VCS_VERSION_FOR_MYPKG" },
+]
+"""
+
+
+@pytest.mark.parametrize("keys", ["", README_KEYS, '[tool.uv]\ncache-keys = [{ file = "src/**/*.py" }]\n'])
+def test_a_second_sync_builds_nothing(make, keys):
+    project = make(extra=keys)
+    project.tag("v1.4.0")
+    assert "Built mypkg" in run("uv", "sync", "-p", sys.executable, cwd=project.root).stderr
+    for _ in range(2):
+        assert "Built" not in run("uv", "sync", "-p", sys.executable, cwd=project.root).stderr
+
+
 def test_the_chosen_uv_build_is_the_one_used(project):
     project.tag("v1.0")
     project.build("--wheel")
@@ -385,6 +416,7 @@ def test_links_do_what_they_do_in_plain_uv_build(make, link, kind):
 def test_version_file_through_a_link_leaves_the_real_file(make):
     project = make(settings='version-file = "src/mypkg/_version.py"\n')
     (project.root / "src/mypkg/_version.py").write_text("mine")
+    (project.root / ".gitignore").write_text("_version.py\n")
     (project.root / "src").rename(project.root / "real")
     (project.root / "src").symlink_to("real")
     project.commit()
@@ -418,6 +450,7 @@ def test_junctions(project):
 def test_files_next_to_the_version_file_are_safe(make):
     project = make(settings='version-file = "src/mypkg/_version.py"\n')
     write(project.root, "src/mypkg/_version.py.tmp", "src/mypkg/_version.py")
+    (project.root / ".gitignore").write_text("_version.py\n")
     project.commit()
     project.tag("v1.0")
     project.build("--wheel")
@@ -426,14 +459,7 @@ def test_files_next_to_the_version_file_are_safe(make):
 
 
 def test_a_changed_version_variable_rebuilds_with_the_readme_settings(make, monkeypatch):
-    project = make(extra="""
-    [tool.uv]
-    cache-keys = [
-        { file = "pyproject.toml" },
-        { git = { commit = true, tags = true } },
-        { env = "UV_BUILD_VCS_VERSION_FOR_MYPKG" },
-    ]
-    """)
+    project = make(extra=README_KEYS)
     run("uv", "lock", cwd=project.root, env={"UV_BUILD_VCS_VERSION_FOR_MYPKG": "1.0"})
     (project.root / ".git").rename(project.root.parent / "gone")
     python = project.root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")

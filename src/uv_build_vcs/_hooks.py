@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,11 +11,12 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 import uv_build
 
 from uv_build_vcs._config import (
+    fail,
+    files_outside,
     folders_used,
     has_dynamic_version,
     read_config,
     read_project,
-    readme_outside,
     with_static_version,
 )
 from uv_build_vcs._editable import repoint
@@ -36,6 +38,17 @@ def _working_directory(path: Path) -> Iterator[None]:
 
 
 def _run(hook: Callable[..., str], output: str, config_settings: Settings, editable: bool = False) -> str:
+    try:
+        return _build(hook, output, config_settings, editable)
+    except OSError as error:
+        # A file that cannot be read or written is the user's to fix, and a traceback hides which one it is.
+        too_long = getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG
+        hint = ". The temporary copy of the project has longer paths than the project. Point TEMP at a shorter folder, or turn on long paths in Windows"
+        fail(f"{error}{hint if too_long else ''}")
+        raise
+
+
+def _build(hook: Callable[..., str], output: str, config_settings: Settings, editable: bool) -> str:
     """Run one uv_build hook, in a copy of the project if its version has to be filled in."""
     root = Path.cwd()
     output = os.path.abspath(output)
@@ -46,14 +59,16 @@ def _run(hook: Callable[..., str], output: str, config_settings: Settings, edita
     config = read_config(document)
     version = resolve_version(root, str(document["project"].get("name", "")), config)
     real_version_file = None
-    if config.version_file is not None and editable:
-        # Python will import from the real folder, so here alone the file has to be real too.
-        real_version_file = locate(root, config.version_file)
-        refuse_tracked(root, real_version_file)
+    if config.version_file is not None:
+        # A file git tracks is real code, and the build would pack the version in its place.
+        refuse_tracked(root, locate(root, config.version_file))
+        if editable:
+            # Python will import from the real folder, so here alone the file has to be real too.
+            real_version_file = locate(root, config.version_file)
 
     # Before with_static_version, which edits the document.
     folders = folders_used(root, document, config)
-    outside = readme_outside(document)
+    outside = files_outside(document)
     with shadow_project(root, with_static_version(document, version), output, folders, outside) as shadow:
         if config.version_file is not None:
             write_version_file(locate(shadow, config.version_file), version)

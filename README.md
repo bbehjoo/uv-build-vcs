@@ -7,6 +7,8 @@ throwaway copy of the project with that version filled in, and returns what it b
 
 ## Use
 
+In `pyproject.toml`, take out the `version = "..."` line, add `dynamic = ["version"]`, and change the two `[build-system]` lines:
+
 ```toml
 [project]
 name = "mypkg"
@@ -17,14 +19,18 @@ requires = ["uv-build-vcs", "uv_build>=0.13,<0.14"]
 build-backend = "uv_build_vcs"
 ```
 
+Commit that, then tag the commit. A tag on a commit that differs from your files gives a development version.
+
 ```console
+$ git commit -am "Take the version from git tags"
 $ git tag v1.4.0
 $ uv build
 Successfully built dist/mypkg-1.4.0.tar.gz
 Successfully built dist/mypkg-1.4.0-py3-none-any.whl
 ```
 
-Your `[tool.uv.build-backend]` settings work as before. Source archives carry a fixed version and
+Your `[tool.uv.build-backend]` settings work as before. If you have any, uv warns that they are for `uv_build` while the backend is
+`uv_build_vcs`. That is expected: they are passed on. Source archives carry a fixed version and
 name plain `uv_build` as their backend, so whoever builds from them needs neither git nor this package.
 
 uv keeps what it built and does not look at git again. To have `uv sync` notice new commits, tags and a version you pass in, add
@@ -58,14 +64,15 @@ All optional, under `[tool.uv-build-vcs]`.
 | Setting | Meaning |
 |---|---|
 | `tag-prefix` | `"api-"` reads `api-v1.2.0` and `api-1.2.0`. For several packages in one repository. |
-| `tag-pattern` | A regular expression with a group named `version`, for other tag styles. |
+| `tag-pattern` | A regular expression with a group named `version`, for other tag styles. It has to match the whole tag. |
 | `local` | `false` drops `+g1a2b3c4`, which PyPI does not accept. |
-| `version-file` | `"src/mypkg/_version.py"` puts the version in a Python file inside the package. Editable installs write it in your real folder, so keep it out of git. |
+| `version-file` | `"src/mypkg/_version.py"` puts the version in a Python file inside the package. It must be a file of its own that git does not track: the build writes over it, and editable installs write it in your real folder. |
 | `fallback-version` | Used when git has no answer. `uv build` says so, but `uv sync` hides the message, so you may get this version without noticing. |
 | `ignore-dirty` | `true` uses the tag even with uncommitted changes. |
 
 `UV_BUILD_VCS_VERSION` overrides git. With several packages use `UV_BUILD_VCS_VERSION_FOR_MYPKG`, because the first one also
-applies to any dependency built from source with this backend.
+applies to any dependency built from source with this backend. The name is your package's name in capitals with `_` for anything
+that is not a letter or a digit, so `my-pkg.sub` reads `UV_BUILD_VCS_VERSION_FOR_MY_PKG_SUB`.
 
 ## CI and Docker
 
@@ -93,6 +100,9 @@ To install only the dependencies in an earlier layer, `uv sync --locked --no-ins
 - Slower than plain `uv_build`, which uv runs inside itself. This one needs an isolated environment, like hatchling does.
 - With a `source-include` that can match anywhere, such as `**/*.txt`, top-level `.git`, `node_modules`, virtual environments and tool
   caches are still left out. Folders you name in the settings are always packed whole.
+- Uncommitted changes count for the whole repository. With several packages in one, a change in one marks the others `.dirty` too.
+- On Windows without long paths turned on, the copy's paths are about 50 characters longer than yours, so a project with paths over
+  some 200 characters can fail where plain `uv_build` does not. The message says so. Point `TEMP` at a shorter folder.
 - `uv build --list` works only for uv's own backend.
 - git only, and Python code only, as with `uv_build`.
 

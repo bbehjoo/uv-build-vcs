@@ -89,7 +89,10 @@ def _succeeds(root: Path, *args: str) -> bool:
 def refuse_tracked(root: Path, file: Path) -> None:
     """Writing a file git tracks would count as an uncommitted change and alter the next version."""
     if _succeeds(root, "ls-files", "--error-unmatch", "--", str(file)):
-        fail(f"version-file {file} is tracked by git. Take it out with `git rm --cached` and add it to .gitignore")
+        fail(
+            f"version-file {file} is tracked by git, and a build writes over it. Name a file of its own, such as "
+            "_version.py next to your code, and keep it out of git with .gitignore"
+        )
 
 
 def _tags(root: Path, *which: str) -> list[str]:
@@ -100,7 +103,7 @@ def _tags(root: Path, *which: str) -> list[str]:
 def _tag_regex(config: Config) -> re.Pattern[str]:
     if config.tag_pattern is None:
         # Six or more digits and nothing else is a date or a build number.
-        return re.compile(re.escape(config.tag_prefix or "") + r"v?(?P<version>(?!\d{6,}$)\d.*)")
+        return re.compile(re.escape(config.tag_prefix or "") + r"[vV]?(?P<version>(?!\d{6,}$)\d.*)")
     try:
         regex = re.compile(config.tag_pattern)
     except re.error as error:
@@ -120,7 +123,7 @@ def _highest(names: list[str], regex: re.Pattern[str]) -> Tag | None:
     found = []
     for name in names:
         match = regex.fullmatch(name)
-        if match:
+        if match and match["version"]:
             try:
                 found.append(Tag(Version(match["version"]), name))
             except InvalidVersion:
@@ -133,7 +136,7 @@ def _from_git(root: Path, config: Config) -> str:
     regex = _tag_regex(config)
     _git(root, "rev-parse", "--show-toplevel")
     if not _succeeds(root, "rev-parse", "--verify", "HEAD"):
-        raise NoVersion("the git repository has no commits yet")
+        raise NoVersion("the git repository has no commits yet, so commit first")
     if not _succeeds(root, "ls-files", "--error-unmatch", "pyproject.toml"):
         # A copy unpacked inside someone else's repository must not take that repository's version.
         raise NoVersion(f"{root / 'pyproject.toml'} is not tracked by the git repository around it")
@@ -159,7 +162,8 @@ def _from_git(root: Path, config: Config) -> str:
         files = ", ".join(line.split(maxsplit=1)[-1] for line in changed[:5]) + (" and more" if len(changed) > 5 else "")
         _warn(
             f"tag {here.name} is checked out, but these files differ from it: {files}. So this is built as a "
-            "development version. Set ignore-dirty = true in [tool.uv-build-vcs] to use the tag anyway"
+            "development version. Commit them and tag that commit, or set ignore-dirty = true in "
+            "[tool.uv-build-vcs] to use the tag anyway"
         )
     distance = int(_git(root, "rev-list", "--count", f"refs/tags/{last.name}..HEAD"))
     version = next_development_version(last.version, distance)

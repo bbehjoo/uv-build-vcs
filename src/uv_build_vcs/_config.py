@@ -41,8 +41,12 @@ _TYPES = {"local": bool, "ignore-dirty": bool}
 def read_project(root: Path):
     path = root / "pyproject.toml"
     # utf-8-sig, because some Windows editors put a byte order mark in front.
-    with path.open(encoding="utf-8-sig", newline="") as file:
-        text = file.read()
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as file:
+            text = file.read()
+    except UnicodeDecodeError:
+        fail(f"{path} is not saved as UTF-8")
+        raise
     try:
         document = tomlkit.parse(text)
     except TOMLKitError as error:
@@ -59,8 +63,15 @@ def has_dynamic_version(document) -> bool:
     return "version" in document["project"].get("dynamic", [])
 
 
+def _table(value) -> Mapping:
+    """The value if it is a table. Anything else is left for uv_build to complain about, which it does well."""
+    return value if isinstance(value, Mapping) else {}
+
+
 def read_config(document) -> Config:
-    table = document.get("tool", {}).get("uv-build-vcs", {})
+    table = _table(document.get("tool")).get("uv-build-vcs", {})
+    if not isinstance(table, Mapping):
+        fail("[tool.uv-build-vcs] must be a table of settings")
     known = {field.name.replace("_", "-") for field in fields(Config)}
     values = {}
     for key, value in table.items():
@@ -88,20 +99,22 @@ def with_static_version(document, version: str) -> str:
         del project["dynamic"]
     project["version"] = version
     _use_plain_uv_build(document)
-    return tomlkit.dumps(document)
+    text = tomlkit.dumps(document)
+    # The lines added here end as the rest of the file does.
+    return re.sub(r"(?<!\r)\n", "\r\n", text) if "\r\n" in text else text
 
 
 def _use_plain_uv_build(document) -> None:
     # Once the version is fixed this backend has nothing left to do, so whoever builds from the source archive does
     # not need it. It also stops uv_build warning that its settings are there but another backend is named.
-    build = document.get("build-system")
-    if build is None or build.get("build-backend") != "uv_build_vcs" or "backend-path" in build:
+    build = _table(document.get("build-system"))
+    requires = build.get("requires", [])
+    if build.get("build-backend") != "uv_build_vcs" or "backend-path" in build or not isinstance(requires, list):
         return
     build["build-backend"] = "uv_build"
-    requires = build.get("requires", [])
-    for text in [text for text in requires if _package(text) == "uv-build-vcs"]:
+    for text in [text for text in requires if isinstance(text, str) and _package(text) == "uv-build-vcs"]:
         requires.remove(text)
-    if not any(_package(text) == "uv-build" for text in requires):
+    if not any(isinstance(text, str) and _package(text) == "uv-build" for text in requires):
         major, minor = Version(metadata.version("uv_build")).release[:2]
         requires.append(f"uv_build>={major}.{minor},<{major}.{minor + 1}")
 
@@ -112,8 +125,16 @@ def _package(requirement: str) -> str:
 
 def folders_used(root: Path, document, config: Config) -> set[str] | None:
     """The top-level folders uv_build can read from under these settings, or None if it could be any of them."""
+    try:
+        return _folders_used(root, document, config)
+    except (AttributeError, TypeError, ValueError):
+        # A setting of the wrong kind. Copy everything, and uv_build says which one it is.
+        return None
+
+
+def _folders_used(root: Path, document, config: Config) -> set[str] | None:
     project = document["project"]
-    backend = document.get("tool", {}).get("uv", {}).get("build-backend", {})
+    backend = _table(_table(_table(document.get("tool")).get("uv")).get("build-backend"))
 
     module_root = _top(backend.get("module-root", "src"))
     if module_root:
@@ -147,15 +168,19 @@ def folders_used(root: Path, document, config: Config) -> set[str] | None:
     return modules | {_top(path) for path in paths}
 
 
-def readme_outside(document) -> str:
-    """The README's path if it lies above the project, as in a repository with one README for several packages."""
-    path = os.path.normpath(_readme(document) or ".")
-    return path if path.split(os.sep)[0] == os.pardir else ""
+def files_outside(document) -> list[str]:
+    """The README and the licence if they lie above the project, as in a repository with one of each for several packages."""
+    licence = document["project"].get("license")
+    named = [_readme(document), licence.get("file") if isinstance(licence, Mapping) else None]
+    paths = [os.path.normpath(path) for path in named if isinstance(path, str) and path]
+    return [path for path in paths if path.split(os.sep)[0] == os.pardir]
 
 
 def _readme(document) -> str:
     readme = document["project"].get("readme", "")
-    return str(readme if isinstance(readme, str) else readme.get("file", ""))
+    if isinstance(readme, Mapping):
+        readme = readme.get("file", "")
+    return readme if isinstance(readme, str) else ""
 
 
 def _top(path: str) -> str:

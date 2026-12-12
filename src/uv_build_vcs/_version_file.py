@@ -16,6 +16,8 @@ def locate(root: Path, relative: str) -> Path:
     target = Path(os.path.normpath(root / relative))
     if root not in target.parents or target.suffix != ".py":
         fail(f"version-file must be a .py file inside the project, not {relative!r}")
+    if target.is_dir():
+        fail(f"version-file is {relative!r}, which is a folder")
     if not target.parent.is_dir():
         fail(f"version-file is {relative!r}, but the folder {target.parent.name!r} does not exist")
     parent, real_root = Path(os.path.realpath(target.parent)), Path(os.path.realpath(root))
@@ -26,7 +28,14 @@ def locate(root: Path, relative: str) -> Path:
 
 def write_version_file(target: Path, version: str) -> None:
     parsed = Version(version)
+    # The same parts, in the same order, as setuptools_scm writes.
     parts: list[int | str] = list(parsed.release)
+    if parsed.epoch:
+        parts.insert(0, f"{parsed.epoch}!")
+    if parsed.pre is not None:
+        parts.append(f"{parsed.pre[0]}{parsed.pre[1]}")
+    if parsed.post is not None:
+        parts.append(f"post{parsed.post}")
     if parsed.dev is not None:
         parts.append(f"dev{parsed.dev}")
     if parsed.local is not None:
@@ -44,6 +53,9 @@ def write_version_file(target: Path, version: str) -> None:
         with os.fdopen(handle, "wb") as file:
             file.write(text)
         os.chmod(temporary, 0o644)
+        if target.is_file() and not os.access(target, os.W_OK):
+            # Windows does not replace a read-only file. This one is ours: an earlier build wrote it.
+            os.chmod(target, 0o644)
         os.replace(temporary, target)
     except BaseException:
         os.unlink(temporary)
