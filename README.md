@@ -55,9 +55,10 @@ cache-keys = [
 | No tag, or a shallow clone without one | An error that says what to do. Never `0.0.0` |
 | A shallow clone that has a tag, not on it | A development version and a warning: a release outside the fetched history would make it too low |
 
-After a tag it counts from the **highest** version in the commit's history, not the nearest tag, so merging a hotfix branch
-back does not lower the version, as long as releases are written with the same number of parts (`1.5.0` and `1.5.1`, not `1.5` and
-`1.5.1`, whose next versions are 1.6 and 1.5.2). Of equal versions, such as a floating `v2` beside `v2.0.0`, the longer one counts. A release branch merged by squash or rebase leaves its tag outside the history, so the version counts
+After a tag it counts from the **highest** version in the commit's history, not the nearest tag, so merging back a branch with a
+plain patch release, such as `1.5.1` after `1.5.0`, does not lower the version. Merging back a pre-release, post-release or dev tag, a
+release with fewer parts (`1.5.1` after `1.5`), or a patch release under `version-scheme = "minor"` can give later commits a lower
+development version than before the merge, as it can with setuptools-scm. Tag the merge to be sure. Of equal versions, such as a floating `v2` beside `v2.0.0`, the longer one counts. A release branch merged by squash or rebase leaves its tag outside the history, so the version counts
 from the tag before it, as with setuptools-scm: tag again after such a merge. A tag that is only a long number, such as `20240115`, is not taken as a version.
 
 ### Source archives from GitHub
