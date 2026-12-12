@@ -25,6 +25,7 @@ from uv_build_vcs._config import (
     with_static_version,
 )
 from uv_build_vcs._editable import repoint
+from uv_build_vcs import _shadow
 from uv_build_vcs._shadow import shadow_project
 from uv_build_vcs._version import commit_id, refuse_tracked, resolve_version
 from uv_build_vcs._version_file import locate, write_version_file
@@ -63,6 +64,16 @@ def _longest_path(root: Path) -> int:
     return longest - len(str(root))
 
 
+def _users_name(name: str) -> str:
+    """A path in the build's copy, said as the user's own file, or as a file the copy lacks."""
+    copy, root = _shadow.current.get("copy"), _shadow.current.get("root")
+    if not copy or os.path.normcase(os.path.abspath(name))[: len(copy)] != os.path.normcase(copy):
+        return name
+    inside = os.path.relpath(name, copy)
+    users = os.path.normpath(os.path.join(root, inside))
+    return f"{users} (as copied for the build)" if os.path.lexists(users) else f"{inside}, which the build's copy of the project does not have"
+
+
 def _run(hook: Callable[..., str], output: str, config_settings: Settings, editable: bool = False) -> str:
     try:
         with _clean_up_when_stopped():
@@ -71,13 +82,11 @@ def _run(hook: Callable[..., str], output: str, config_settings: Settings, edita
         # A file that cannot be read or written is the user's to fix, and a traceback hides which one it is.
         variable = "TEMP" if os.name == "nt" else "TMPDIR"
         hint = ""
-        # Name the user's file, not its copy.
-        copy = re.compile(r"^.*?[\\/]\.uv-build-vcs-[^\\/]+[\\/](?:up[\\/])*[^\\/]+")
-        names = [copy.sub(lambda _: str(Path.cwd()), str(name)) for name in (error.filename, error.filename2) if name]
-        message = f"{error.strerror or error}: {' and '.join(names)}" if names and error.strerror else copy.sub(lambda _: str(Path.cwd()), str(error))
+        names = [_users_name(str(name)) for name in (error.filename, error.filename2) if name]
+        message = f"{error.strerror}: {' and '.join(names)}" if names and error.strerror else str(error)
         # Past 260 characters Windows says "cannot find the path" as often as "too long".
         too_long = getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG
-        if os.name == "nt" and not too_long and getattr(error, "winerror", None) in (2, 3):
+        if os.name == "nt" and not too_long and (getattr(error, "winerror", None) in (2, 3) or error.errno == errno.ENOENT):
             too_long = len(tempfile.gettempdir()) + 40 + _longest_path(Path.cwd()) >= 260
         if too_long:
             hint = f". The temporary copy of the project has longer paths than the project. Point {variable} at a shorter folder"

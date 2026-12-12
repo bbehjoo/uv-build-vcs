@@ -137,14 +137,99 @@ def test_copies_left_by_killed_builds_are_removed(tmp_path):
     assert not old.exists() and new.exists() and other.exists()
 
 
-def test_errors_name_the_users_file_not_the_copy(monkeypatch, capsys, tmp_path):
-    monkeypatch.chdir(tmp_path)
+@pytest.mark.parametrize("folder", ["proj", "up"])
+def test_errors_name_the_users_file_not_the_copy(monkeypatch, capsys, tmp_path, folder):
+    from uv_build_vcs import _shadow
 
-    def missing(*args):
-        raise FileNotFoundError(2, "No such file or directory", str(tmp_path / "t" / ".uv-build-vcs-ab12cd" / "proj" / "src" / "x.py"))
+    root = tmp_path / folder
+    (root / "src" / "mypkg").mkdir(parents=True)
+    (root / "src" / "mypkg" / "a.py").write_text("")
+    copy = tmp_path / "t" / ".uv-build-vcs-ab12cd" / "up" / folder
+    monkeypatch.setattr(_shadow, "current", {"copy": str(copy), "root": str(root)})
+    monkeypatch.chdir(root)
+    for name, said in ((copy / "src" / "mypkg" / "a.py", f"{root / 'src' / 'mypkg' / 'a.py'} (as copied for the build)"),
+                       (copy / "src" / "gone.py", f"{os.path.join('src', 'gone.py')}, which the build's copy of the project does not have"),
+                       (copy.parent / "README.md", "README.md")):
+        def missing(*args, name=name):
+            raise FileNotFoundError(2, "No such file or directory", str(name))
 
-    monkeypatch.setattr(_hooks, "_build", missing)
+        monkeypatch.setattr(_hooks, "_build", missing)
+        with pytest.raises(SystemExit):
+            _hooks.build_wheel("dist")
+        assert said in capsys.readouterr().err
+
+
+def test_a_shallow_clone_still_suggests_the_tag_prefix(make, tmp_path, capsys):
+    project = make()
+    project.tag("api-v1.0.0")
+    project.commit()
+    clone = tmp_path / "shallow-prefix"
+    run("git", "clone", "-q", "--depth", "5", project.root.as_uri(), clone, cwd=tmp_path)
     with pytest.raises(SystemExit):
-        _hooks.build_wheel("dist")
-    err = capsys.readouterr().err
-    assert ".uv-build-vcs-" not in err and str(tmp_path) in err
+        version(clone)
+    assert "set tag-prefix = 'api-'" in capsys.readouterr().err
+
+
+def test_the_archive_of_a_release_beside_its_rc_is_the_release(archived, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    archived.git("tag", "-a", "-m", "rc", "v1.0.0rc1")
+    archived.tag("v1.0.0")
+    assert version(unpack_archive(archived, tmp_path, "v1.0.0", "rel")) == "1.0.0"
+
+
+def test_an_archive_counts_from_the_nearest_tag_and_says_so(archived, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    archived.tag("v1.0.0")
+    archived.commit("one")
+    assert version(unpack_archive(archived, tmp_path, "HEAD", "after"), local=False) == "1.0.1.dev1"
+    assert "counts from v1.0.0, the nearest tag" in capsys.readouterr().err
+
+
+def test_an_archive_naming_another_packages_tag_explains_the_pattern(archived, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    archived.tag("api-v1.0.0")
+    archived.commit("one")
+    archived.tag("web-v2.0.0")
+    archived.commit("two")
+    with pytest.raises(SystemExit):
+        version(unpack_archive(archived, tmp_path, "HEAD", "mono"), tag_prefix="api-")
+    assert "names web-v2.0.0, which is not a version tag of this package" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tag, scheme, expected", [("v1.0.0.dev3", "patch", "1.0.0.dev4"), ("v1.0.0.post1", "post", "1.0.0.post2"), ("v1.4.0", "patch", "1.4.1.dev0")])
+def test_a_dirty_tree_never_reads_as_its_tag(project, tag, scheme, expected):
+    project.tag(tag)
+    (project.root / "README.md").write_text("changed\n", encoding="utf-8")
+    assert version(project.root, version_scheme=scheme, local=False) == expected
+
+
+def test_local_false_drops_a_label_from_the_tag_itself(project):
+    project.tag("v1.0.0+build5")
+    assert version(project.root, local=False) == "1.0.0"
+    assert version(project.root) == "1.0.0+build5"
+
+
+def test_merging_back_a_patch_release_with_the_same_number_of_parts(project):
+    project.tag("v1.5.0")
+    project.git("checkout", "-q", "-b", "maint")
+    project.commit("fix")
+    project.tag("v1.5.1")
+    project.git("checkout", "-q", "main")
+    project.commit("feature")
+    project.commit("feature 2")
+    before = version(project.root, local=False)
+    project.git("merge", "-q", "--no-ff", "-m", "merge", "maint")
+    after = version(project.root, local=False)
+    assert before.startswith("1.5.1.dev") and after.startswith("1.5.2.dev")
+    from packaging.version import Version
+
+    assert Version(after) > Version(before)
+
+
+def test_equal_tags_count_from_the_nearest(project):
+    project.tag("1.0.0")
+    for i in range(5):
+        project.commit(f"c{i}")
+    project.tag("v1.0.0")
+    project.commit("after")
+    assert version(project.root, local=False) == "1.0.1.dev1"

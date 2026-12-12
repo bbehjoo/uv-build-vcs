@@ -152,7 +152,10 @@ def _place_file(source: str, target: str) -> None:
     os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
 
 
-STALE_AFTER = 6 * 60 * 60  # seconds: no build takes that long, so a copy this old was left by one that was killed
+STALE_AFTER = 24 * 60 * 60  # seconds: no build takes a day, even on a laptop that slept, so such a copy was left by a killed one
+
+# The copy being built, so that an error can name the user's file instead.
+current: dict[str, str] = {}
 
 
 def _remove_stale(folder: str, prefix: str) -> None:
@@ -198,6 +201,7 @@ def shadow_project(
         # Keep the folder name: it shows up in uv_build's messages.
         shadow = os.path.join(temporary, *["up"] * above, root.name or "project")
         os.makedirs(shadow)
+        current.update(copy=shadow, root=str(root))
         _Mirror(str(root), shadow, [output, temporary]).run(folders)
         for path in outside:
             copy = os.path.normpath(os.path.join(shadow, path))

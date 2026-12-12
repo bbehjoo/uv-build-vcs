@@ -51,7 +51,10 @@ def resolve_version(root: Path, project_name: str, config: Config) -> str:
         return _from_git(root, config)
     except NoVersion as problem:
         # A source archive made by git, such as GitHub's tarball of a tag, has no .git but can carry the answer.
-        archived = _from_archive(root, config)
+        try:
+            archived = _from_archive(root, config)
+        except NoVersion as archive_problem:
+            archived, problem = None, archive_problem
         if archived is not None:
             return archived
         if config.fallback_version is not None:
@@ -162,7 +165,7 @@ def _from_git(root: Path, config: Config) -> str:
     names_here = _tags(root, "--points-at", "HEAD")
     here = _highest(names_here, regex)
     if here and not changed:
-        return str(here.version)
+        return _public(here.version, config)
     if not here:
         unusable = [name for name in names_here if regex.fullmatch(name)]
         if unusable:
@@ -170,7 +173,7 @@ def _from_git(root: Path, config: Config) -> str:
 
     # The highest release in this commit's history, not the nearest: after a hotfix branch is merged back,
     # the nearest tag can be older than the last release.
-    last = here or _highest(_tags(root, "--merged", "HEAD"), regex)
+    last = here or _base(root, _tags(root, "--merged", "HEAD"), regex, config.version_scheme)
     if not last:
         raise NoVersion(_why_no_tag(root))
     if here:
@@ -183,9 +186,37 @@ def _from_git(root: Path, config: Config) -> str:
     _warn_if_too_low(root, regex, last)
     distance = int(_git(root, "rev-list", "--count", f"refs/tags/{last.name}..HEAD"))
     version = next_development_version(last.version, distance, config.version_scheme)
+    if Version(version) <= Version(last.version.public):
+        # A dirty tree on a dev or post tag: count one on, so that it never reads as the tag.
+        version = next_development_version(last.version, distance + 1, config.version_scheme)
     if config.local:
         version += "+g" + _git(root, "rev-parse", "--short", "HEAD") + (".dirty" if changed else "")
     return str(Version(version))
+
+
+def _public(version: Version, config: Config) -> str:
+    return str(version) if config.local else version.public
+
+
+def _base(root: Path, names: list[str], regex: re.Pattern[str], scheme: str) -> Tag | None:
+    """The tag to count from: the highest version, so that a merged hotfix branch does not lower it. Of equal versions,
+    such as v2 and v2.0.0, the longer one, and then the nearest, so that a release tagged again counts from there."""
+    tags = []
+    for name in names:
+        match = regex.fullmatch(name)
+        if match and match["version"]:
+            try:
+                tags.append(Tag(Version(match["version"]), name))
+            except InvalidVersion:
+                pass
+    if not tags:
+        return None
+    best = max((tag.version, len(tag.version.release)) for tag in tags)
+    tied = [tag for tag in tags if (tag.version, len(tag.version.release)) == best]
+    if len(tied) == 1:
+        return tied[0]
+    distance = {tag: int(_git(root, "rev-list", "--count", f"refs/tags/{tag.name}..HEAD")) for tag in tied}
+    return min(tied, key=lambda tag: (distance[tag], -len(tag.version.release), tag.name))
 
 
 def _warn_if_too_low(root: Path, regex: re.Pattern[str], last: Tag) -> None:
@@ -208,21 +239,34 @@ def _from_archive(root: Path, config: Config) -> str | None:
         if colon:
             fields[key.strip()] = value.strip()
     regex = _tag_regex(config)
+    refs = fields.get("ref-names", "")
     describe = fields.get("describe-name", "")
-    # Not filled in: a checkout, not an archive, or a git too old for describe.
-    if describe and "$Format" not in describe and "%(" not in describe:
+    filled = [value for value in (refs, describe) if value and "$Format" not in value and "%(" not in value]
+    if not filled:
+        return None  # a checkout, not an archive
+    # Tags on this very commit first: describe prefers an annotated rc to a plain final tag beside it.
+    if refs in filled:
+        here = _highest([ref.strip()[len("tag:") :].strip() for ref in refs.split(",") if ref.strip().startswith("tag:")], regex)
+        if here:
+            return _public(here.version, config)
+    if describe in filled:
         match = re.fullmatch(r"(?P<tag>.+?)(?:-(?P<distance>\d+)-g(?P<hash>[0-9a-f]+))?", describe)
         tag = _highest([match["tag"]], regex) if match else None
+        if tag and (not match["distance"] or match["distance"] == "0"):
+            return _public(tag.version, config)
         if tag:
-            if not match["distance"] or match["distance"] == "0":
-                return str(tag.version)
+            _warn(
+                f"the version comes from .git_archival.txt and counts from {tag.name}, the nearest tag. An archive has no history, "
+                "so a higher release merged in from another branch is not seen"
+            )
             version = next_development_version(tag.version, int(match["distance"]), config.version_scheme)
             return str(Version(version + (f"+g{match['hash']}" if config.local else "")))
-    refs = fields.get("ref-names", "")
-    if "$Format" not in refs:
-        tag = _highest([ref.strip()[len("tag:") :].strip() for ref in refs.split(",") if ref.strip().startswith("tag:")], regex)
-        if tag:
-            return str(tag.version)
+        name = match["tag"] if match else describe
+        raise NoVersion(
+            f"this is a source archive, and its .git_archival.txt names {name}, which is not a version tag of this package. "
+            "With tag-prefix, write the prefix into its match pattern, such as match=api-v*",
+            repository=False,
+        )
     return None
 
 
@@ -245,15 +289,15 @@ def _warn(message: str) -> None:
 
 
 def _why_no_tag(root: Path) -> str:
+    for name in _tags(root, "--merged", "HEAD"):
+        match = re.fullmatch(r"(.*?[-_/@])v?\d+\.\d.*", name)
+        if match:
+            return f"no version tag found. There is a tag {name}. If it is yours, set tag-prefix = {match[1]!r}"
     if _git(root, "rev-parse", "--is-shallow-repository") == "true":
         return (
             "no version tag found, and this is a shallow clone, which usually leaves tags out "
             "(in GitHub Actions, set fetch-depth: 0 on actions/checkout)"
         )
-    for name in _tags(root, "--merged", "HEAD"):
-        match = re.fullmatch(r"(.*?[-_/@])v?\d+\.\d.*", name)
-        if match:
-            return f"no version tag found. There is a tag {name}. If it is yours, set tag-prefix = {match[1]!r}"
     return "no version tag found in this commit's history"
 
 

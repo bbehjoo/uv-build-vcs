@@ -56,7 +56,8 @@ cache-keys = [
 | A shallow clone that has a tag, not on it | A development version and a warning: a release outside the fetched history would make it too low |
 
 After a tag it counts from the **highest** version in the commit's history, not the nearest tag, so merging a hotfix branch
-back does not lower the version. A release branch merged by squash or rebase leaves its tag outside the history, so the version counts
+back does not lower the version, as long as releases are written with the same number of parts (`1.5.0` and `1.5.1`, not `1.5` and
+`1.5.1`, whose next versions are 1.6 and 1.5.2). Of equal versions, such as a floating `v2` beside `v2.0.0`, the longer one counts. A release branch merged by squash or rebase leaves its tag outside the history, so the version counts
 from the tag before it, as with setuptools-scm: tag again after such a merge. A tag that is only a long number, such as `20240115`, is not taken as a version.
 
 ### Source archives from GitHub
@@ -76,7 +77,9 @@ and this line to `.gitattributes`:
 .git_archival.txt export-subst
 ```
 
-Without it, an install from such an archive fails, or quietly takes `fallback-version` if you set one.
+Without it, an install from such an archive fails, or quietly takes `fallback-version` if you set one. With `tag-prefix`, put the
+prefix in the pattern, such as `match=api-v*`. An archive of a tagged commit gets that tag's version. An archive of any other commit,
+such as GitHub's `main.zip`, counts from the nearest tag, as setuptools-scm does, because it carries no history, and says so.
 
 ## Settings
 
@@ -127,7 +130,7 @@ To install only the dependencies in an earlier layer, `uv sync --locked --no-ins
   `=={{ version }}`, need another backend.
 - Code that asks the old tool for the version when it runs, such as versioningit's `get_version()` in `_version.py`, has to read
   `importlib.metadata.version()` or the `version-file` first.
-- A build that is killed outright leaves its copy in the temporary folder. The next build removes copies older than six hours. On
+- A build that is killed outright leaves its copy in the temporary folder. The next build removes copies older than a day. On
   Windows the copy's files are hard links to yours, so do not edit them.
 - With a `source-include` that can match anywhere, such as `**/*.txt`, top-level `.git`, `node_modules`, virtual environments and tool
   caches are still left out. Folders you name in the settings are always packed whole.
