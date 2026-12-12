@@ -101,6 +101,8 @@ To install only the dependencies in an earlier layer, `uv sync --locked --no-ins
 - With a `source-include` that can match anywhere, such as `**/*.txt`, top-level `.git`, `node_modules`, virtual environments and tool
   caches are still left out. Folders you name in the settings are always packed whole.
 - Uncommitted changes count for the whole repository. With several packages in one, a change in one marks the others `.dirty` too.
+- Off Windows the copy is a real one, in the temporary folder: every file at the top of the project and the folders the build reads.
+  A very large file there costs time, and the build stops if the temporary folder is too small. Point `TMPDIR` at a bigger one.
 - On Windows without long paths turned on, the copy's paths are about 50 characters longer than yours, so a project with paths over
   some 200 characters can fail where plain `uv_build` does not. The message says so. Point `TEMP` at a shorter folder.
 - `uv build --list` works only for uv's own backend.

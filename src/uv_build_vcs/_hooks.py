@@ -42,9 +42,17 @@ def _run(hook: Callable[..., str], output: str, config_settings: Settings, edita
         return _build(hook, output, config_settings, editable)
     except OSError as error:
         # A file that cannot be read or written is the user's to fix, and a traceback hides which one it is.
-        too_long = getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG
-        hint = ". The temporary copy of the project has longer paths than the project. Point TEMP at a shorter folder, or turn on long paths in Windows"
-        fail(f"{error}{hint if too_long else ''}")
+        variable = "TEMP" if os.name == "nt" else "TMPDIR"
+        hint = ""
+        if getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG:
+            hint = f". The temporary copy of the project has longer paths than the project. Point {variable} at a shorter folder"
+            hint += ", or turn on long paths in Windows" if os.name == "nt" else ""
+        elif error.errno == errno.ENOSPC:
+            hint = (
+                ". The temporary copy holds every file at the top of the project and the folders the build reads. "
+                f"Point {variable} at a folder with more room"
+            )
+        fail(f"{error}{hint}")
         raise
 
 

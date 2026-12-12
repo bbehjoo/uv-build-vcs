@@ -101,7 +101,7 @@ def with_static_version(document, version: str) -> str:
     _use_plain_uv_build(document)
     text = tomlkit.dumps(document)
     # The lines added here end as the rest of the file does.
-    return re.sub(r"(?<!\r)\n", "\r\n", text) if "\r\n" in text else text
+    return re.sub(r"(?<!\r)\n", "\r\n", text) if text.count("\r\n") * 2 > text.count("\n") else text
 
 
 def _use_plain_uv_build(document) -> None:

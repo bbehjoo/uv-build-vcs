@@ -57,7 +57,15 @@ def test_a_path_too_long_for_the_system_says_what_to_do(monkeypatch, capsys):
     monkeypatch.setattr(_hooks, "_build", too_long)
     with pytest.raises(SystemExit):
         _hooks.build_wheel("dist")
-    assert "Point TEMP at a shorter folder" in capsys.readouterr().err
+    assert "at a shorter folder" in capsys.readouterr().err
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, "No space left on device", "disk.img")
+
+    monkeypatch.setattr(_hooks, "_build", full)
+    with pytest.raises(SystemExit):
+        _hooks.build_wheel("dist")
+    assert "at a folder with more room" in capsys.readouterr().err
 
 
 def test_version_file_that_names_real_code_is_refused(make):
@@ -134,3 +142,24 @@ def test_windows_line_ends_are_kept_on_the_added_lines(tmp_path):
     (tmp_path / "pyproject.toml").write_bytes(text.encode())
     result = with_static_version(read_project(tmp_path), "1.0")
     assert 'version = "1.0"\r\n' in result and "\n" not in result.replace("\r\n", "")
+    # One such line end inside a file of the other kind changes nothing.
+    (tmp_path / "pyproject.toml").write_bytes(b'[project]\nname = "x"\ndynamic = ["version"]\ndescription = """a\r\nb"""\n')
+    assert with_static_version(read_project(tmp_path), "1.0").count("\r\n") == 1
+
+
+def test_readme_named_through_the_folder_above(make):
+    project = make("x")
+    rewrite(project, 'readme = "README.md"', 'readme = "../x/README.md"')
+    assert b"H\xc3\xa9llo" in wheel_files(project)["mypkg-2.0.dist-info/METADATA"]
+
+
+def test_version_file_tracked_by_a_submodule_is_refused(make, tmp_path):
+    inner = make("inner")
+    (inner.root / "_version.py").write_text("real = True\n")
+    inner.commit()
+    project = make("outer", settings='version-file = "src/mypkg/vendored/_version.py"\n')
+    project.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", inner.root.as_uri(), "src/mypkg/vendored")
+    project.commit()
+    project.tag("v1.0")
+    result = project.build("--wheel", ok=False)
+    assert result.returncode != 0 and "is tracked by git" in result.stderr

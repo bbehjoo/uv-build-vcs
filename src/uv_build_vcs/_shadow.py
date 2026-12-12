@@ -179,8 +179,9 @@ def shadow_project(
         os.makedirs(shadow)
         _Mirror(str(root), shadow, [output, temporary]).run(folders)
         for path in outside:
-            if os.path.isfile(root / path):
-                copy = os.path.normpath(os.path.join(shadow, path))
+            copy = os.path.normpath(os.path.join(shadow, path))
+            # Not there already: "../x/README.md" from a project folder called x is the project's own file.
+            if os.path.isfile(root / path) and not os.path.lexists(copy):
                 os.makedirs(os.path.dirname(copy), exist_ok=True)
                 shutil.copyfile(root / path, copy)
         target = os.path.join(shadow, "pyproject.toml")

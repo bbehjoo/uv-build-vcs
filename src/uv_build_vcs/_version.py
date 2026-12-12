@@ -88,7 +88,8 @@ def _succeeds(root: Path, *args: str) -> bool:
 
 def refuse_tracked(root: Path, file: Path) -> None:
     """Writing a file git tracks would count as an uncommitted change and alter the next version."""
-    if _succeeds(root, "ls-files", "--error-unmatch", "--", str(file)):
+    # Asked from the file's own folder, so that a submodule answers for its files.
+    if _succeeds(file.parent, "ls-files", "--error-unmatch", "--", file.name):
         fail(
             f"version-file {file} is tracked by git, and a build writes over it. Name a file of its own, such as "
             "_version.py next to your code, and keep it out of git with .gitignore"
