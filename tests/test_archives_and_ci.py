@@ -78,7 +78,7 @@ def test_a_shallow_clone_warns_that_the_version_may_be_too_low(project, tmp_path
     assert "shallow" not in capsys.readouterr().err
 
 
-def test_a_higher_tag_outside_the_history_is_named(project, capsys):
+def test_a_branch_cut_before_a_release_is_quiet(project, capsys):
     project.tag("v1.0.0")
     project.git("checkout", "-q", "-b", "next")
     project.commit("on next")
@@ -86,7 +86,7 @@ def test_a_higher_tag_outside_the_history_is_named(project, capsys):
     project.git("checkout", "-q", "main")
     project.commit("on main")
     assert version(project.root).startswith("1.0.1.dev1")
-    assert "tag v2.0.0 is higher than v1.0.0 but not in this commit's history" in capsys.readouterr().err
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("scheme, expected", [("patch", "2026.9.1.dev2"), ("minor", "2026.10.0.dev2"), ("post", "2026.9.0.post2")])

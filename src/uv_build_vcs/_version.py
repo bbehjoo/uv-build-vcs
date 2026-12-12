@@ -57,7 +57,9 @@ def resolve_version(root: Path, project_name: str, config: Config) -> str:
         if config.fallback_version is not None:
             _warn(f"{problem}. Using fallback-version {config.fallback_version}")
             return _checked(config.fallback_version, "fallback-version")
-        if problem.repository:
+        if "shallow clone" in str(problem):
+            advice = f"Fetch the whole history with its tags, or set {env_names(project_name)[0]}"
+        elif problem.repository:
             advice = f"Create a tag such as {config.tag_prefix or 'v'}1.0.0, or set {env_names(project_name)[0]}"
         else:
             advice = f"Build inside the git repository, or set {env_names(project_name)[0]}"
@@ -192,14 +194,6 @@ def _warn_if_too_low(root: Path, regex: re.Pattern[str], last: Tag) -> None:
         _warn(
             f"this is a shallow clone, so the version counts from {last.name}, the highest tag in the history fetched. "
             "A release outside it would make this version too low. Fetch the whole history (fetch-depth: 0 in GitHub Actions)"
-        )
-        return
-    higher = _highest(_tags(root), regex)
-    if higher and higher.version > last.version:
-        _warn(
-            f"tag {higher.name} is higher than {last.name} but not in this commit's history, so the version counts from "
-            f"{last.name}. That is right on a maintenance branch. If {higher.name} was merged by squash or rebase, tag "
-            "this branch again"
         )
 
 

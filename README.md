@@ -56,8 +56,8 @@ cache-keys = [
 | A shallow clone that has a tag, not on it | A development version and a warning: a release outside the fetched history would make it too low |
 
 After a tag it counts from the **highest** version in the commit's history, not the nearest tag, so merging a hotfix branch
-back does not lower the version. A higher tag outside that history, as on a maintenance branch or after a release branch was merged by
-squash or rebase, is named in a warning. A tag that is only a long number, such as `20240115`, is not taken as a version.
+back does not lower the version. A release branch merged by squash or rebase leaves its tag outside the history, so the version counts
+from the tag before it, as with setuptools-scm: tag again after such a merge. A tag that is only a long number, such as `20240115`, is not taken as a version.
 
 ### Source archives from GitHub
 
@@ -99,7 +99,8 @@ that is not a letter or a digit, so `my-pkg.sub` reads `UV_BUILD_VCS_VERSION_FOR
 ## CI and Docker
 
 In GitHub Actions, set `fetch-depth: 0` on `actions/checkout`, or tags are missing. A workflow that runs on a pushed tag gets that
-tag at any depth, so a release build is right either way. A partial depth, such as 20, gives a development version and a warning.
+tag at any depth, so a release build is right either way. A partial depth, such as 20, fetches no tags, so the build stops and says
+so. With `fetch-tags: true` it builds a development version and warns that it may be too low.
 
 A Docker build usually has no `.git`, so pass the version in. Add the `cache-keys` above, or a cached build can keep the old one.
 
