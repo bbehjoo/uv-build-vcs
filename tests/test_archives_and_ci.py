@@ -13,6 +13,9 @@ from uv_build_vcs._config import Config
 from uv_build_vcs._shadow import _remove_stale
 from uv_build_vcs._version import resolve_version
 
+# Python 3.9 before 3.9.17, such as the one macOS ships, has no extraction filters.
+DATA_ONLY = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+
 ARCHIVAL = "node: $Format:%H$\nnode-date: $Format:%cI$\ndescribe-name: $Format:%(describe:tags=true,match=*[0-9]*)$\nref-names: $Format:%D$\n"
 
 
@@ -25,7 +28,7 @@ def unpack_archive(project, tmp_path, ref, name):
     archive = tmp_path / f"{name}.tar"
     project.git("archive", "--format=tar", f"--prefix={name}/", "-o", str(archive), ref)
     with tarfile.open(archive) as tar:
-        tar.extractall(tmp_path / "unpacked", filter="data")
+        tar.extractall(tmp_path / "unpacked", **DATA_ONLY)
     return tmp_path / "unpacked" / name
 
 

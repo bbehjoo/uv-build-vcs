@@ -13,6 +13,9 @@ import pytest
 from conftest import UV_BUILD, run
 from packaging.requirements import Requirement
 
+# Python 3.9 before 3.9.17, such as the one macOS ships, has no extraction filters.
+DATA_ONLY = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+
 
 def snapshot(root: Path):
     return {
@@ -86,7 +89,7 @@ def test_source_archive_has_a_fixed_version_and_builds_without_git(project, tmp_
     project.tag("v1.4.0")
     project.build("--sdist")
     with tarfile.open(project.root / "dist/mypkg-1.4.0.tar.gz") as archive:
-        archive.extractall(tmp_path / "x", filter="data")
+        archive.extractall(tmp_path / "x", **DATA_ONLY)
     unpacked = tmp_path / "x/mypkg-1.4.0"
     text = (unpacked / "pyproject.toml").read_text(encoding="utf-8")
     assert 'version = "1.4.0"' in text and "dynamic" not in text
