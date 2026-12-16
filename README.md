@@ -125,15 +125,16 @@ To install only the dependencies in an earlier layer, `uv sync --locked --no-ins
 
 ## Speed
 
-Seconds for one `uv build`, source archive and wheel, in a generated project. Median of 7 builds on Linux (WSL), 15 December 2026.
+Seconds for one `uv build`, source archive and wheel, in a generated project. Median of 7 builds on Linux (WSL) with
+Python 3.14 and the newest release of each tool, 15 December 2026.
 
 | Setup | 20 files | 1,000 files |
 |---|---|---|
-| plain `uv_build`, fixed version | 0.01 | 0.06 |
-| `uv-build-vcs` | 0.22 | 0.29 |
-| hatchling + hatch-vcs | 0.51 | 0.67 |
-| hatchling + uv-dynamic-versioning | 0.52 | 0.68 |
-| setuptools + setuptools-scm | 1.14 | 1.62 |
+| plain `uv_build`, fixed version | 0.01 | 0.05 |
+| `uv-build-vcs` | 0.19 | 0.27 |
+| hatchling + hatch-vcs | 0.39 | 0.55 |
+| hatchling + uv-dynamic-versioning | 0.45 | 0.58 |
+| setuptools + setuptools-scm | 0.87 | 1.27 |
 
 On Windows `uv-build-vcs` also came right after plain `uv_build` every time, but builds take longer and times vary more: it took between 15%
 and 65% less time than the hatchling setups. Larger projects were not compared with the other tools. `python bench/compare.py` runs it on

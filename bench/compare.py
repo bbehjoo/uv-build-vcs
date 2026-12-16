@@ -86,7 +86,8 @@ def main():
         ours = "uv-build-vcs @ " + pathlib.Path(__file__).resolve().parents[1].as_uri()
     table = setups(ours)
 
-    print(platform.platform(), "|", run("uv", "--version", cwd=".").strip())
+    python = run("uv", "run", "--no-project", "python", "-c", "import platform; print(platform.python_version())", cwd=".")
+    print(platform.platform(), "|", run("uv", "--version", cwd=".").strip(), "| builds on Python", python.strip())
     for name, (_, requires, _, _) in table.items():
         pins = run("uv", "pip", "compile", "-q", "--no-header", "--no-annotate", "--no-deps", "-", cwd=".",
                    stdin="\n".join(requires)).split("\n")
