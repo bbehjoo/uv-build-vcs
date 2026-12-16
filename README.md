@@ -135,8 +135,9 @@ Seconds for one `uv build`, source archive and wheel, in a generated project. Me
 | hatchling + uv-dynamic-versioning | 0.52 | 0.68 |
 | setuptools + setuptools-scm | 1.14 | 1.62 |
 
-On Windows the order against the other tools was the same, but every build takes longer, times vary more, and the lead over hatchling was
-smaller: between 15% and 65% less time. Larger projects were not compared with the other tools. `python bench/compare.py` runs it on your machine.
+On Windows `uv-build-vcs` also came right after plain `uv_build` every time, but builds take longer and times vary more: it took between 15%
+and 65% less time than the hatchling setups. Larger projects were not compared with the other tools. `python bench/compare.py` runs it on
+your machine.
 
 ## Limits
 
