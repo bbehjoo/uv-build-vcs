@@ -123,6 +123,21 @@ be a development version.
 
 To install only the dependencies in an earlier layer, `uv sync --locked --no-install-project` does not build your project.
 
+## Speed
+
+Seconds for one `uv build`, source archive and wheel, in a generated project. Median of 7 builds on Linux (WSL), 15 December 2026.
+
+| Setup | 20 files | 1,000 files |
+|---|---|---|
+| plain `uv_build`, fixed version | 0.01 | 0.06 |
+| `uv-build-vcs` | 0.22 | 0.29 |
+| hatchling + hatch-vcs | 0.51 | 0.67 |
+| hatchling + uv-dynamic-versioning | 0.52 | 0.68 |
+| setuptools + setuptools-scm | 1.14 | 1.62 |
+
+On Windows the order against the other tools was the same, but every build takes longer, times vary more, and the lead over hatchling was
+smaller: between 15% and 65% less time. Larger projects were not compared with the other tools. `python bench/compare.py` runs it on your machine.
+
 ## Limits
 
 - Slower than plain `uv_build`, which uv runs inside itself. This one needs an isolated environment, like hatchling does, and copies
