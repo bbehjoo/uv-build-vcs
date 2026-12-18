@@ -126,19 +126,21 @@ To install only the dependencies in an earlier layer, `uv sync --locked --no-ins
 ## Speed
 
 Seconds for one `uv build`, source archive and wheel, in a generated project. Median of 7 builds on Linux (WSL) with
-Python 3.14 and the newest release of each tool, 15 December 2026.
+Python 3.14 and the newest release of each tool, 17 December 2026.
 
 | Setup | 20 files | 1,000 files |
 |---|---|---|
 | plain `uv_build`, fixed version | 0.01 | 0.05 |
-| `uv-build-vcs` | 0.19 | 0.27 |
-| hatchling + hatch-vcs | 0.39 | 0.55 |
-| hatchling + uv-dynamic-versioning | 0.45 | 0.58 |
-| setuptools + setuptools-scm | 0.87 | 1.27 |
+| `uv-build-vcs` | 0.19 | 0.26 |
+| pdm-backend, version from git | 0.30 | 0.48 |
+| hatchling + hatch-vcs | 0.43 | 0.52 |
+| hatchling + uv-dynamic-versioning | 0.48 | 0.58 |
+| poetry-core + poetry-dynamic-versioning | 0.76 | 0.98 |
+| setuptools + setuptools-scm | 0.95 | 1.28 |
 
-On Windows `uv-build-vcs` also came right after plain `uv_build` every time, but builds take longer and times vary more: it took between 15%
-and 65% less time than the hatchling setups. Larger projects were not compared with the other tools. `python bench/compare.py` runs it on
-your machine.
+On Windows builds take longer and times vary more. `uv-build-vcs` took between 15% and 65% less time than the hatchling setups in every
+run. pdm-backend was timed there once, and was close: `uv-build-vcs` took about 10% less time than it. Larger projects were not compared
+with the other tools. `python bench/compare.py` runs it on your machine.
 
 ## Limits
 

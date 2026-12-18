@@ -32,6 +32,11 @@ def setups(ours):
             '[tool.hatch.version]\nsource = "uv-dynamic-versioning"\n'),
         "setuptools + setuptools-scm": (
             dynamic, ["setuptools", "setuptools-scm"], "setuptools.build_meta", "[tool.setuptools_scm]\n"),
+        "pdm-backend, version from git": (
+            dynamic, ["pdm-backend"], "pdm.backend", '[tool.pdm.version]\nsource = "scm"\n'),
+        "poetry-core + poetry-dynamic-versioning": (
+            dynamic, ["poetry-core", "poetry-dynamic-versioning"], "poetry_dynamic_versioning.backend",
+            '[tool.poetry]\nversion = "0.0.0"\n\n[tool.poetry-dynamic-versioning]\nenable = true\n'),
     }
 
 
@@ -106,7 +111,7 @@ def main():
                     seconds[name].append(build(root))
             print(f"\n{files} files, {options.runs} builds each")
             for name, taken in seconds.items():
-                print(f"  {name:34} median {statistics.median(taken):6.2f}s   {min(taken):.2f} to {max(taken):.2f}")
+                print(f"  {name:40} median {statistics.median(taken):6.2f}s   {min(taken):.2f} to {max(taken):.2f}")
 
 
 if __name__ == "__main__":
