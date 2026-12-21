@@ -45,6 +45,33 @@ cache-keys = [
 ]
 ```
 
+## Switching from another tool
+
+Change `[build-system]` as above, take out the old tool's settings, and add these under `[tool.uv-build-vcs]`:
+
+| Before | After |
+|---|---|
+| setuptools-scm or hatch-vcs without settings | Nothing to add |
+| `local_scheme = "no-local-version"` | `local = false` |
+| `version_scheme = "post-release"` | `version-scheme = "post"` |
+| `version_file`, or `version-file` in hatch-vcs's build hook | `version-file`, with the same path |
+| setuptools-scm's `tag_regex` with a group named `version` | `tag-pattern`, with the same expression |
+| uv-dynamic-versioning without settings | `version-scheme = "post"` and `ignore-dirty = true` |
+| uv-dynamic-versioning with `bump = true` | `ignore-dirty = true` |
+| uv-dynamic-versioning with `pattern-prefix = "api-"` | `tag-prefix = "api-"`, `version-scheme = "post"` and `ignore-dirty = true` |
+
+Each row was built with both tools on a tag, with uncommitted changes, after the tag, on a pre-release tag and after that one. The
+wheels held the same files and the versions were the same up to the `+`, with one exception: after a tag, uv-dynamic-versioning without
+`bump` gives `1.4.0.post3.dev0` and this gives `1.4.0.post3`.
+
+The move to `uv_build` itself changes more than the version does:
+
+- It looks for the package in `src/`. If yours is at the top of the project, add `module-root = ""` under `[tool.uv.build-backend]`. If
+  its name differs from the project's, add `module-name`.
+- The old tools put every file git tracks in the source archive. `uv_build` leaves out tests, docs and the changelog unless you name
+  them, as in `source-include = ["tests/**", "docs/**"]`.
+- It does not compile extensions. Stay with setuptools for those.
+
 ## Which version you get
 
 | State | Version |
