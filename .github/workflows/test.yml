@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # GitHub often has no free Mac for scheduled runs, which then fail without testing anything. Pushes still test on one.
+        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
         python: ["3.9", "3.14"]
         uv_build: ["uv_build>=0.8"]
         include:
